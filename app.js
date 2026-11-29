@@ -108,29 +108,103 @@ function hm(s) { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 6
 function hms(s) { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`; }
 function fmt(s) { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
+// ---- 画面：作品の棚（一覧）と、作品の中（章の一覧）の2枚 ----
+const totalSec = w => w.tracks.reduce((a, t) => a + (t.sec || 0), 0);
+function progress(w, pos) {
+  let heard = 0;
+  for (const t of w.tracks) { const p = pos[t.id]; heard += p?.done ? (t.sec || 0) : (p?.t || 0); }
+  const tot = totalSec(w); return tot ? Math.min(1, heard / tot) : 0;
+}
+function nextIndex(w, pos) {           // 続きから：聴きかけの章 → まだの章 → 最初
+  const i = w.tracks.findIndex(t => pos[t.id]?.t && !pos[t.id]?.done); if (i >= 0) return i;
+  const j = w.tracks.findIndex(t => !pos[t.id]?.done); return j >= 0 ? j : 0;
+}
+function cover(w, cls) {
+  const d = document.createElement("div"); d.className = cls;
+  d.textContent = w.title.slice(0, 1);
+  jacketUrl(w).then(u => { if (u) { d.textContent = ""; d.style.backgroundImage = `url(${u})`; } }).catch(() => {});
+  return d;
+}
+function playWork(w, i) { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder })); playAt(i); }
+
 function render() {
+  const open = decodeURIComponent(location.hash.replace(/^#w=/, ""));
+  const w = open && works.find(x => x.folder === open);
+  w ? renderWork(w) : renderShelf();
+  mark();
+}
+window.addEventListener("hashchange", render);
+
+function renderShelf() {
   const pos = store.get("pos", {});
-  $("list").innerHTML = "";
+  const list = $("list"); list.innerHTML = "";
+  // 続きを聴く（最後に聴いた作品）
+  const last = store.get("last", null);
+  const lw = last && works.find(w => w.tracks.some(t => t.id === last.id));
+  if (lw) {
+    const i = nextIndex(lw, pos), t = lw.tracks[i];
+    const c = document.createElement("div"); c.className = "resume";
+    c.appendChild(cover(lw, "resume-cover"));
+    const tx = document.createElement("div"); tx.className = "resume-text";
+    tx.innerHTML = `<small>続きを聴く</small><b></b><span></span>`;
+    tx.querySelector("b").textContent = lw.title;
+    tx.querySelector("span").textContent = t.title.replace("_", " ") + (pos[t.id]?.t ? "　" + fmt(pos[t.id].t) + "〜" : "");
+    c.appendChild(tx);
+    const pb = document.createElement("button"); pb.className = "btn-main resume-play"; pb.textContent = "▶";
+    pb.onclick = e => { e.stopPropagation(); playWork(lw, i); };
+    c.appendChild(pb);
+    c.onclick = () => location.hash = "w=" + encodeURIComponent(lw.folder);
+    list.appendChild(c);
+  }
+  const h = document.createElement("h2"); h.textContent = `作品（${works.length}）`; list.appendChild(h);
+  const grid = document.createElement("div"); grid.className = "shelf";
   works.forEach(w => {
-    const el = document.createElement("div"); el.className = "work";
-    el.innerHTML = `<div class="work-head"><img alt=""><div><div class="work-title"></div><small></small></div></div>`;
-    el.querySelector(".work-title").textContent = w.title;
-    const total = w.tracks.reduce((a, t) => a + (t.sec || 0), 0);
-    el.querySelector("small").textContent = "全" + w.tracks.length + "章" + (total ? "・" + hm(total) : "");
-    jacketUrl(w).then(u => u && (el.querySelector("img").src = u)).catch(() => {});
-    // 作品ごとに「スマホから消す」（元はドライブに残る）
-    cachedSize(w).then(({ n, bytes }) => {
-      if (!n) return;
-      const b = document.createElement("button");
-      b.className = "del"; b.textContent = `スマホから消す（${n}章・${(bytes / 1048576).toFixed(0)}MB）`;
-      b.onclick = async () => {
-        if (!confirm(`「${w.title}」をスマホから消す？\nドライブの元のファイルは消えないよ。もう一度押せば取り直せる。`)) return;
-        if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
-        for (const t of w.tracks) if (t.id) await idb("readwrite", s => s.delete(t.id));
-        render();
-      };
-      el.querySelector(".work-head > div").appendChild(b);
-    }).catch(() => {});
+    const card = document.createElement("div"); card.className = "card";
+    card.appendChild(cover(w, "card-cover"));
+    const pr = progress(w, pos);
+    card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
+    card.querySelector(".card-title").textContent = w.title;
+    card.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
+    card.onclick = () => location.hash = "w=" + encodeURIComponent(w.folder);
+    grid.appendChild(card);
+  });
+  list.appendChild(grid);
+}
+
+function renderWork(w) {
+  const pos = store.get("pos", {});
+  const list = $("list"); list.innerHTML = "";
+  const back = document.createElement("button"); back.className = "back"; back.textContent = "← 作品の棚";
+  back.onclick = () => history.length > 1 ? history.back() : (location.hash = "");
+  list.appendChild(back);
+  const el = document.createElement("div"); el.className = "work";
+  const head = document.createElement("div"); head.className = "work-head";
+  head.appendChild(cover(w, "detail-cover"));
+  const info = document.createElement("div");
+  info.innerHTML = `<div class="work-title"></div><small></small><div class="bar-bg"><div class="bar-fg"></div></div>`;
+  info.querySelector(".work-title").textContent = w.title;
+  info.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}`;
+  info.querySelector(".bar-fg").style.width = (progress(w, pos) * 100).toFixed(0) + "%";
+  const i0 = nextIndex(w, pos);
+  const pb = document.createElement("button"); pb.className = "btn-main play-work";
+  pb.textContent = Object.keys(pos).some(id => w.tracks.some(t => t.id === id)) ? `▶ 続きから（${w.tracks[i0].title.split("_")[0]}）` : "▶ 最初から聴く";
+  pb.onclick = () => playWork(w, i0);
+  info.appendChild(pb);
+  head.appendChild(info); el.appendChild(head);
+  // 作品ごとに「スマホから消す」（元はドライブに残る）
+  cachedSize(w).then(({ n, bytes }) => {
+    if (!n) return;
+    const b = document.createElement("button");
+    b.className = "del"; b.textContent = `スマホから消す（${n}章・${(bytes / 1048576).toFixed(0)}MB）`;
+    b.onclick = async () => {
+      if (!confirm(`「${w.title}」をスマホから消す？\nドライブの元のファイルは消えないよ。もう一度押せば取り直せる。`)) return;
+      if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
+      for (const t of w.tracks) if (t.id) await idb("readwrite", s => s.delete(t.id));
+      render();
+    };
+    info.appendChild(b);
+  }).catch(() => {});
+  {
     w.tracks.forEach((t, i) => {
       const tr = document.createElement("div"); tr.className = "track"; tr.dataset.id = t.id;
       const p = pos[t.id];
@@ -138,12 +212,11 @@ function render() {
       tr.querySelector("span").textContent = t.title.replace("_", " ");
       const len = t.sec ? fmt(t.sec) : "";
       tr.querySelector("small").textContent = p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len;
-      tr.onclick = () => { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId })); playAt(i); };
+      tr.onclick = () => playWork(w, i);
       el.appendChild(tr);
     });
-    $("list").appendChild(el);
-  });
-  mark();
+    list.appendChild(el);
+  }
 }
 function mark() { document.querySelectorAll(".track").forEach(e => e.classList.toggle("now", queue[cur]?.id === e.dataset.id)); }
 
