@@ -88,6 +88,16 @@ async function jacketUrl(w) {
   return URL.createObjectURL(b);
 }
 
+async function cachedSize(w) {
+  let n = 0, bytes = 0;
+  for (const t of w.tracks) {
+    if (!t.id) continue;
+    const b = await idb("readonly", s => s.get(t.id));
+    if (b) { n++; bytes += b.size; }
+  }
+  return { n, bytes };
+}
+
 function fmt(s) { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
 function render() {
@@ -99,6 +109,19 @@ function render() {
     el.querySelector(".work-title").textContent = w.title;
     el.querySelector("small").textContent = w.tracks.length + " 章";
     jacketUrl(w).then(u => u && (el.querySelector("img").src = u)).catch(() => {});
+    // 作品ごとに「スマホから消す」（元はドライブに残る）
+    cachedSize(w).then(({ n, bytes }) => {
+      if (!n) return;
+      const b = document.createElement("button");
+      b.className = "del"; b.textContent = `スマホから消す（${n}章・${(bytes / 1048576).toFixed(0)}MB）`;
+      b.onclick = async () => {
+        if (!confirm(`「${w.title}」をスマホから消す？\nドライブの元のファイルは消えないよ。もう一度押せば取り直せる。`)) return;
+        if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
+        for (const t of w.tracks) if (t.id) await idb("readwrite", s => s.delete(t.id));
+        render();
+      };
+      el.querySelector(".work-head > div").appendChild(b);
+    }).catch(() => {});
     w.tracks.forEach((t, i) => {
       const tr = document.createElement("div"); tr.className = "track"; tr.dataset.id = t.id;
       const p = pos[t.id];
