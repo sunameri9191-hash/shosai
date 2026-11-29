@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ナソの書斎</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1b1830">
+<link rel="icon" href="icon.svg">
+<style>
+:root{--bg:#1b1830;--card:#26223f;--text:#ece8ff;--sub:#a9a3c9;--accent:#c9a7ff;--line:#3a3560}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;padding:16px 16px 150px}
+h1{font-size:20px;margin:4px 0 16px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.btn-main{background:var(--accent);color:#1b1830;border:none;font-weight:700}
+.work{background:var(--card);border-radius:16px;margin-bottom:14px;overflow:hidden}
+.work-head{display:flex;gap:12px;align-items:center;padding:12px}
+.work-head img{width:64px;height:64px;border-radius:10px;object-fit:cover;background:var(--line)}
+.work-title{font-weight:700}
+.track{display:flex;justify-content:space-between;align-items:center;padding:12px;border-top:1px solid var(--line);cursor:pointer}
+.track.now{color:var(--accent);font-weight:700}
+.track small{color:var(--sub)}
+#bar{position:fixed;left:0;right:0;bottom:0;background:#14112a;border-top:1px solid var(--line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+#bar .t{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bar .row{display:flex;gap:8px;align-items:center;justify-content:center;margin-top:6px}
+#seek{width:100%}
+#msg{color:var(--sub);font-size:14px;margin:8px 0}
+</style>
+</head>
+<body>
+<h1>ナソの書斎</h1>
+<div id="login" hidden><p>ドライブの音声作品を読むために、ログインしてね。</p><button class="btn-main" id="signin">Google でログイン</button></div>
+<div id="msg"></div>
+<div id="list"></div>
+<div id="bar" hidden>
+  <div class="t" id="nowTitle"></div>
+  <input type="range" id="seek" min="0" max="1000" value="0">
+  <div class="row">
+    <small id="time">0:00</small>
+    <button id="back">−15秒</button>
+    <button class="btn-main" id="play">▶</button>
+    <button id="fwd">＋30秒</button>
+    <button id="next">次へ</button>
+  </div>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer onload="window.gsiReady&&gsiReady()"></script>
+<script src="app.js"></script>
+</body>
+</html>

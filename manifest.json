@@ -1,0 +1,9 @@
+{
+  "name": "ナソの書斎",
+  "short_name": "書斎",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1b1830",
+  "theme_color": "#1b1830",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

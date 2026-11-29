@@ -1,0 +1,175 @@
+// ナソの書斎：ドライブの音声作品を聴くプレイヤー
+// - ドライブは「読むだけ」の許可。音声は一度落としたらスマホの中（IndexedDB）にとっておく
+// - 続きから再生：曲ごとの位置を5秒おきに覚える
+// - ロック画面・通知バーの操作：Media Session
+const $ = id => document.getElementById(id);
+const audio = $("audio");
+let token = null, tokenClient = null, works = [], queue = [], cur = -1, objUrl = null;
+
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} },
+};
+
+// ---- IndexedDB（音声のとっておき） ----
+const db = new Promise((ok, ng) => {
+  const r = indexedDB.open("shosai", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("audio");
+  r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error);
+});
+async function idb(mode, fn) {
+  const d = await db;
+  return new Promise((ok, ng) => { const t = d.transaction("audio", mode); const q = fn(t.objectStore("audio")); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); });
+}
+
+// ---- ログイン ----
+window.gsiReady = () => {
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: window.CLIENT_ID,
+    scope: "https://www.googleapis.com/auth/drive.readonly",
+    callback: r => { if (r.access_token) { token = r.access_token; store.set("tokenExp", Date.now() + (r.expires_in - 60) * 1000); $("login").hidden = true; if (!window.loaded) { window.loaded = true; load(); } } },
+  });
+  if (store.get("signedIn", false)) tokenClient.requestAccessToken({ prompt: "" });
+  else $("login").hidden = false;
+};
+$("signin").onclick = () => { store.set("signedIn", true); tokenClient.requestAccessToken({ prompt: "consent" }); };
+
+async function ensureToken() {
+  if (token && Date.now() < store.get("tokenExp", 0)) return;
+  await new Promise(ok => { const cb = tokenClient.callback; tokenClient.callback = r => { cb(r); tokenClient.callback = cb; ok(); }; tokenClient.requestAccessToken({ prompt: "" }); });
+}
+
+async function drive(path, params = {}, as = "json") {
+  await ensureToken();
+  const u = new URL("https://www.googleapis.com/drive/v3/" + path);
+  Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
+  const r = await fetch(u, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) throw new Error("ドライブ " + r.status);
+  return as === "json" ? r.json() : r.blob();
+}
+const esc = s => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+async function child(parent, name) {
+  const q = `name='${esc(name)}' and trashed=false` + (parent ? ` and '${parent}' in parents` : "");
+  const r = await drive("files", { q, fields: "files(id,name)", pageSize: 5 });
+  return r.files[0]?.id;
+}
+
+// ---- 一覧 ----
+async function load() {
+  $("msg").textContent = "ドライブを見てるよ…";
+  try {
+    const root = await child(null, window.ROOT_FOLDER);
+    if (!root) throw new Error("フォルダが見つからない");
+    const libId = await child(root, "ライブラリ.json");
+    const lib = await drive("files/" + libId, { alt: "media" });
+    const ids = store.get("ids", {});
+    for (const w of lib.works) {
+      const wid = ids[w.folder] ||= await child(root, w.folder);
+      const mp3dir = ids[w.folder + "/mp3"] ||= await child(wid, "mp3");
+      const r = await drive("files", { q: `'${mp3dir}' in parents and trashed=false`, fields: "files(id,name)", pageSize: 200 });
+      const byName = Object.fromEntries(r.files.map(f => [f.name, f.id]));
+      w.tracks.forEach(t => t.id = byName[t.file.split("/").pop()]);
+      if (w.jacket) w.jacketId = ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop());
+    }
+    store.set("ids", ids);
+    works = lib.works; store.set("lib", works);
+    $("msg").textContent = "";
+  } catch (e) {
+    works = store.get("lib", []);
+    $("msg").textContent = "ドライブに届かなかったので、前の一覧を出してるよ（" + e.message + "）";
+  }
+  render();
+}
+
+async function jacketUrl(w) {
+  if (!w.jacketId) return "";
+  let b = await idb("readonly", s => s.get("j:" + w.jacketId));
+  if (!b) { b = await drive("files/" + w.jacketId, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, "j:" + w.jacketId)); }
+  return URL.createObjectURL(b);
+}
+
+function fmt(s) { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+function render() {
+  const pos = store.get("pos", {});
+  $("list").innerHTML = "";
+  works.forEach(w => {
+    const el = document.createElement("div"); el.className = "work";
+    el.innerHTML = `<div class="work-head"><img alt=""><div><div class="work-title"></div><small></small></div></div>`;
+    el.querySelector(".work-title").textContent = w.title;
+    el.querySelector("small").textContent = w.tracks.length + " 章";
+    jacketUrl(w).then(u => u && (el.querySelector("img").src = u)).catch(() => {});
+    w.tracks.forEach((t, i) => {
+      const tr = document.createElement("div"); tr.className = "track"; tr.dataset.id = t.id;
+      const p = pos[t.id];
+      tr.innerHTML = `<span></span><small></small>`;
+      tr.querySelector("span").textContent = t.title.replace("_", " ");
+      tr.querySelector("small").textContent = p?.done ? "聴いた" : p?.t ? "続き " + fmt(p.t) : "";
+      tr.onclick = () => { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId })); playAt(i); };
+      el.appendChild(tr);
+    });
+    $("list").appendChild(el);
+  });
+  mark();
+}
+function mark() { document.querySelectorAll(".track").forEach(e => e.classList.toggle("now", queue[cur]?.id === e.dataset.id)); }
+
+// ---- 再生 ----
+async function blobFor(t) {
+  let b = await idb("readonly", s => s.get(t.id));
+  if (!b) { $("msg").textContent = "取ってきてるよ…"; b = await drive("files/" + t.id, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, t.id)); $("msg").textContent = ""; }
+  return b;
+}
+async function playAt(i) {
+  if (i < 0 || i >= queue.length) return;
+  cur = i; const t = queue[i];
+  $("bar").hidden = false; $("nowTitle").textContent = t.album + "　" + t.title.replace("_", " ");
+  try {
+    const b = await blobFor(t);
+    if (objUrl) URL.revokeObjectURL(objUrl);
+    objUrl = URL.createObjectURL(b); audio.src = objUrl;
+    const p = store.get("pos", {})[t.id];
+    audio.currentTime = p && !p.done ? Math.max(0, p.t - 3) : 0;
+    await audio.play();
+    store.set("last", { id: t.id });
+    setMedia(t);
+    if (queue[i + 1]) blobFor(queue[i + 1]).catch(() => {});   // 次の章を先に取っておく
+  } catch (e) { $("msg").textContent = "再生できなかった（" + e.message + "）"; }
+  mark();
+}
+async function setMedia(t) {
+  if (!("mediaSession" in navigator)) return;
+  let art = [];
+  try { const u = await jacketUrl({ jacketId: t.jacketId }); if (u) art = [{ src: u, sizes: "512x512", type: "image/png" }]; } catch {}
+  navigator.mediaSession.metadata = new MediaMetadata({ title: t.title.replace("_", " "), album: t.album, artist: "ナソの書斎", artwork: art });
+}
+if ("mediaSession" in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler("play", () => audio.play());
+  ms.setActionHandler("pause", () => audio.pause());
+  ms.setActionHandler("seekbackward", () => audio.currentTime -= 15);
+  ms.setActionHandler("seekforward", () => audio.currentTime += 30);
+  ms.setActionHandler("previoustrack", () => audio.currentTime > 5 ? audio.currentTime = 0 : playAt(cur - 1));
+  ms.setActionHandler("nexttrack", () => playAt(cur + 1));
+  try { ms.setActionHandler("seekto", d => audio.currentTime = d.seekTime); } catch {}
+}
+
+$("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+$("back").onclick = () => audio.currentTime -= 15;
+$("fwd").onclick = () => audio.currentTime += 30;
+$("next").onclick = () => playAt(cur + 1);
+$("seek").oninput = e => audio.duration && (audio.currentTime = audio.duration * e.target.value / 1000);
+audio.onplay = audio.onpause = () => $("play").textContent = audio.paused ? "▶" : "❚❚";
+let lastSave = 0;
+audio.ontimeupdate = () => {
+  $("time").textContent = fmt(audio.currentTime) + " / " + fmt(audio.duration);
+  if (audio.duration) $("seek").value = audio.currentTime / audio.duration * 1000;
+  if (Date.now() - lastSave > 5000 && queue[cur]) {
+    lastSave = Date.now(); const pos = store.get("pos", {}); pos[queue[cur].id] = { t: audio.currentTime }; store.set("pos", pos);
+    try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: audio.currentTime, playbackRate: 1 }); } catch {}
+  }
+};
+audio.onended = () => { const pos = store.get("pos", {}); pos[queue[cur].id] = { t: 0, done: true }; store.set("pos", pos); render(); playAt(cur + 1); };
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+works = store.get("lib", []); render();
