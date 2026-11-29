@@ -27,10 +27,15 @@ window.gsiReady = () => {
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: window.CLIENT_ID,
     scope: "https://www.googleapis.com/auth/drive.readonly",
-    callback: r => { if (r.access_token) { token = r.access_token; store.set("tokenExp", Date.now() + (r.expires_in - 60) * 1000); $("login").hidden = true; if (!window.loaded) { window.loaded = true; load(); } } },
+    callback: r => { if (r.access_token) { token = r.access_token; store.set("token", token); store.set("tokenExp", Date.now() + (r.expires_in - 60) * 1000); $("login").hidden = true; if (!window.loaded) { window.loaded = true; load(); } } },
   });
-  if (store.get("signedIn", false)) tokenClient.requestAccessToken({ prompt: "" });
-  else $("login").hidden = false;
+  // 開き直したとき：通行証がまだ有効（1時間）なら、そのまま使う。切れていたら、
+  // とってある一覧と音声で聴けるようにしておき、ドライブが要るとき（新しい章・更新）だけログインする
+  const saved = store.get("token", null);
+  if (saved && Date.now() < store.get("tokenExp", 0)) { token = saved; window.loaded = true; load(); }
+  else if (!store.get("signedIn", false) || !works.length) $("login").hidden = false;
+  else $("msg").innerHTML = '新しい作品を見るときは <button id="refresh">ドライブを見る</button>';
+  const rb = $("refresh"); if (rb) rb.onclick = () => { window.loaded = false; tokenClient.requestAccessToken({ prompt: "" }); };
 };
 $("signin").onclick = () => { store.set("signedIn", true); tokenClient.requestAccessToken({ prompt: "consent" }); };
 
@@ -44,6 +49,7 @@ async function drive(path, params = {}, as = "json") {
   const u = new URL("https://www.googleapis.com/drive/v3/" + path);
   Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
   const r = await fetch(u, { headers: { Authorization: "Bearer " + token } });
+  if (r.status === 401) { store.set("tokenExp", 0); token = null; }
   if (!r.ok) throw new Error("ドライブ " + r.status);
   return as === "json" ? r.json() : r.blob();
 }
