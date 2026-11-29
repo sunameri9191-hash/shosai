@@ -98,6 +98,7 @@ async function cachedSize(w) {
   return { n, bytes };
 }
 
+function hm(s) { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 60) + "時間" + (m % 60) + "分" : m + "分"; }
 function fmt(s) { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
 function render() {
@@ -107,7 +108,8 @@ function render() {
     const el = document.createElement("div"); el.className = "work";
     el.innerHTML = `<div class="work-head"><img alt=""><div><div class="work-title"></div><small></small></div></div>`;
     el.querySelector(".work-title").textContent = w.title;
-    el.querySelector("small").textContent = w.tracks.length + " 章";
+    const total = w.tracks.reduce((a, t) => a + (t.sec || 0), 0);
+    el.querySelector("small").textContent = w.tracks.length + " 章" + (total ? "・" + hm(total) : "");
     jacketUrl(w).then(u => u && (el.querySelector("img").src = u)).catch(() => {});
     // 作品ごとに「スマホから消す」（元はドライブに残る）
     cachedSize(w).then(({ n, bytes }) => {
@@ -127,7 +129,8 @@ function render() {
       const p = pos[t.id];
       tr.innerHTML = `<span></span><small></small>`;
       tr.querySelector("span").textContent = t.title.replace("_", " ");
-      tr.querySelector("small").textContent = p?.done ? "聴いた" : p?.t ? "続き " + fmt(p.t) : "";
+      const len = t.sec ? fmt(t.sec) : "";
+      tr.querySelector("small").textContent = p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len;
       tr.onclick = () => { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId })); playAt(i); };
       el.appendChild(tr);
     });
