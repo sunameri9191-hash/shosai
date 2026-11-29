@@ -104,6 +104,7 @@ async function cachedSize(w) {
   return { n, bytes };
 }
 
+function hm(s) { const m = Math.round(s / 60); return m >= 60 ? Math.floor(m / 60) + "時間" + (m % 60 ? m % 60 + "分" : "") : m + "分"; }
 function hms(s) { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = String(s % 60).padStart(2, "0"); return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`; }
 function fmt(s) { s = Math.floor(s || 0); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
@@ -115,7 +116,7 @@ function render() {
     el.innerHTML = `<div class="work-head"><img alt=""><div><div class="work-title"></div><small></small></div></div>`;
     el.querySelector(".work-title").textContent = w.title;
     const total = w.tracks.reduce((a, t) => a + (t.sec || 0), 0);
-    el.querySelector("small").textContent = "全" + w.tracks.length + "章" + (total ? "　" + hms(total) : "");
+    el.querySelector("small").textContent = "全" + w.tracks.length + "章" + (total ? "・" + hm(total) : "");
     jacketUrl(w).then(u => u && (el.querySelector("img").src = u)).catch(() => {});
     // 作品ごとに「スマホから消す」（元はドライブに残る）
     cachedSize(w).then(({ n, bytes }) => {
