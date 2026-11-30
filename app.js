@@ -158,9 +158,21 @@ function renderShelf() {
     c.onclick = () => location.hash = "w=" + encodeURIComponent(lw.folder);
     list.appendChild(c);
   }
-  const h = document.createElement("h2"); h.textContent = `作品（${works.length}）`; list.appendChild(h);
+  // しまった作品（2026-11-30〜）：棚から隠して、いちばん下の「しまった作品」にまとめる。消えはしない
+  const hidden = store.get("hidden", []);
+  const shown = works.filter(w => !hidden.includes(w.folder)), stowed = works.filter(w => hidden.includes(w.folder));
+  const h = document.createElement("h2"); h.textContent = `作品（${shown.length}）`; list.appendChild(h);
+  list.appendChild(shelfGrid(shown, pos));
+  if (stowed.length) {
+    const d = document.createElement("details"); d.className = "stowed";
+    d.innerHTML = `<summary>しまった作品（${stowed.length}）</summary>`;
+    d.appendChild(shelfGrid(stowed, pos));
+    list.appendChild(d);
+  }
+}
+function shelfGrid(ws, pos) {
   const grid = document.createElement("div"); grid.className = "shelf";
-  works.forEach(w => {
+  ws.forEach(w => {
     const card = document.createElement("div"); card.className = "card";
     card.appendChild(cover(w, "card-cover"));
     const pr = progress(w, pos);
@@ -170,7 +182,12 @@ function renderShelf() {
     card.onclick = () => location.hash = "w=" + encodeURIComponent(w.folder);
     grid.appendChild(card);
   });
-  list.appendChild(grid);
+  return grid;
+}
+function setHidden(folder, on) {
+  const h = store.get("hidden", []).filter(f => f !== folder);
+  if (on) h.push(folder);
+  store.set("hidden", h);
 }
 
 function renderWork(w) {
@@ -192,6 +209,12 @@ function renderWork(w) {
   pb.textContent = Object.keys(pos).some(id => w.tracks.some(t => t.id === id)) ? `▶ 続きから（${w.tracks[i0].title.split("_")[0]}）` : "▶ 最初から聴く";
   pb.onclick = () => playWork(w, i0);
   info.appendChild(pb);
+  // しまう／棚に戻す
+  const isHidden = store.get("hidden", []).includes(w.folder);
+  const hb = document.createElement("button"); hb.className = "del";
+  hb.textContent = isHidden ? "棚に戻す" : "しまう（棚から隠す）";
+  hb.onclick = () => { setHidden(w.folder, !isHidden); isHidden ? render() : (location.hash = ""); };
+  info.appendChild(hb);
   head.appendChild(info); el.appendChild(head);
   // 作品ごとに「スマホから消す」（元はドライブに残る）
   cachedSize(w).then(({ n, bytes }) => {
@@ -199,10 +222,10 @@ function renderWork(w) {
     const b = document.createElement("button");
     b.className = "del"; b.textContent = `スマホから消す（${n}章・${(bytes / 1048576).toFixed(0)}MB）`;
     b.onclick = async () => {
-      if (!confirm(`「${w.title}」をスマホから消す？\nドライブの元のファイルは消えないよ。もう一度押せば取り直せる。`)) return;
+      if (!confirm(`「${w.title}」をスマホから消して、棚からしまう？\nドライブの元のファイルは消えないよ。「しまった作品」からいつでも戻せる。`)) return;
       if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
       for (const t of w.tracks) if (t.id) await idb("readwrite", s => s.delete(t.id));
-      render();
+      setHidden(w.folder, true); location.hash = "";
     };
     info.appendChild(b);
   }).catch(() => {});
