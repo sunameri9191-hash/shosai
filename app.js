@@ -78,6 +78,7 @@ async function load() {
       if (w.jacket) w.jacketId = ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop());
     }
     store.set("ids", ids);
+    const pos = store.get("pos", {}); if ("undefined" in pos) { delete pos["undefined"]; store.set("pos", pos); }  // 無い章の位置が混ざっていたのを掃除
     works = lib.works; store.set("lib", works);
     $("msg").textContent = "";
   } catch (e) {
@@ -116,8 +117,9 @@ function progress(w, pos) {
   const tot = totalSec(w); return tot ? Math.min(1, heard / tot) : 0;
 }
 function nextIndex(w, pos) {           // 続きから：聴きかけの章 → まだの章 → 最初
-  const i = w.tracks.findIndex(t => pos[t.id]?.t && !pos[t.id]?.done); if (i >= 0) return i;
-  const j = w.tracks.findIndex(t => !pos[t.id]?.done); return j >= 0 ? j : 0;
+  const i = w.tracks.findIndex(t => t.id && pos[t.id]?.t && !pos[t.id]?.done); if (i >= 0) return i;
+  const j = w.tracks.findIndex(t => t.id && !pos[t.id]?.done); if (j >= 0) return j;
+  const k = w.tracks.findIndex(t => t.id); return k >= 0 ? k : 0;
 }
 function cover(w, cls) {
   const d = document.createElement("div"); d.className = cls;
@@ -211,8 +213,9 @@ function renderWork(w) {
       tr.innerHTML = `<span></span><small></small>`;
       tr.querySelector("span").textContent = t.title.replace("_", " ");
       const len = t.sec ? fmt(t.sec) : "";
-      tr.querySelector("small").textContent = p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len;
-      tr.onclick = () => playWork(w, i);
+      tr.querySelector("small").textContent = !t.id ? "作り直し中" : p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len;
+      if (!t.id) tr.style.opacity = "0.45";   // ドライブにまだ無い章（作っている途中など）は押せない
+      else tr.onclick = () => playWork(w, i);
       el.appendChild(tr);
     });
     list.appendChild(el);
@@ -229,6 +232,7 @@ async function blobFor(t) {
 async function playAt(i) {
   if (i < 0 || i >= queue.length) return;
   cur = i; const t = queue[i];
+  if (!t.id) { $("msg").textContent = "この章はまだドライブに無いよ（作っている途中かも）"; return; }
   $("bar").hidden = false; $("nowTitle").textContent = t.album + "　" + t.title.replace("_", " ");
   try {
     const b = await blobFor(t);
