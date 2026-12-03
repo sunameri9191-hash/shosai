@@ -79,6 +79,8 @@ async function load() {
     }
     store.set("ids", ids);
     const pos = store.get("pos", {}); if ("undefined" in pos) { delete pos["undefined"]; store.set("pos", pos); }  // 無い章の位置が混ざっていたのを掃除
+    // シリーズの目録（2026-12-03〜。無くても動く）
+    try { const sid = await child(root, "シリーズ.json"); if (sid) store.set("series", (await drive("files/" + sid, { alt: "media" })).series || []); } catch {}
     works = lib.works; store.set("lib", works);
     $("msg").textContent = "";
   } catch (e) {
@@ -129,10 +131,23 @@ function cover(w, cls) {
 }
 function playWork(w, i) { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder })); playAt(i); }
 
+// シリーズ（2026-12-03〜）：シリーズ.json の match の言葉が作品フォルダ名に入っていたら、ひとまとめにする
+function groups(ws) {
+  const defs = store.get("series", []), out = [], by = {};
+  ws.forEach(w => {
+    const d = defs.find(s => (s.match || [s.name]).some(m => w.folder.includes(m)));
+    const key = d ? "s:" + d.name : "w:" + w.folder;
+    if (!by[key]) { by[key] = { name: d ? d.name : w.title, works: [] }; out.push(by[key]); }
+    by[key].works.push(w);
+  });
+  return out;
+}
+
 function render() {
-  const open = decodeURIComponent(location.hash.replace(/^#w=/, ""));
-  const w = open && works.find(x => x.folder === open);
-  w ? renderWork(w) : renderShelf();
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (h.startsWith("w=")) { const w = works.find(x => x.folder === h.slice(2)); if (w) { renderWork(w); mark(); return; } }
+  if (h.startsWith("s=")) { const g = groups(works).find(x => x.name === h.slice(2) && x.works.length > 1); if (g) { renderSeries(g); mark(); return; } }
+  renderShelf();
   mark();
 }
 window.addEventListener("hashchange", render);
@@ -161,18 +176,46 @@ function renderShelf() {
   // しまった作品（2026-11-30〜）：棚から隠して、いちばん下の「しまった作品」にまとめる。消えはしない
   const hidden = store.get("hidden", []);
   const shown = works.filter(w => !hidden.includes(w.folder)), stowed = works.filter(w => hidden.includes(w.folder));
-  const h = document.createElement("h2"); h.textContent = `作品（${shown.length}）`; list.appendChild(h);
-  list.appendChild(shelfGrid(shown, pos));
+  const gs = groups(shown);
+  const h = document.createElement("h2"); h.textContent = `作品（${gs.length}シリーズ・${shown.length}作）`; list.appendChild(h);
+  list.appendChild(shelfGrid(gs, pos));
   if (stowed.length) {
     const d = document.createElement("details"); d.className = "stowed";
     d.innerHTML = `<summary>しまった作品（${stowed.length}）</summary>`;
     d.appendChild(shelfGrid(stowed, pos));
     list.appendChild(d);
   }
+  list.appendChild(logView());
 }
-function shelfGrid(ws, pos) {
+// シリーズの中：作品をならべる
+function renderSeries(g) {
+  const pos = store.get("pos", {});
+  const list = $("list"); list.innerHTML = "";
+  const back = document.createElement("button"); back.className = "back"; back.textContent = "← 作品の棚";
+  back.onclick = () => history.length > 1 ? history.back() : (location.hash = "");
+  list.appendChild(back);
+  const h = document.createElement("h2"); h.className = "series-name"; h.textContent = `${g.name}（${g.works.length}作）`;
+  list.appendChild(h);
+  list.appendChild(shelfGrid(g.works, pos));
+}
+function seriesCard(g, pos) {
+  const card = document.createElement("div"); card.className = "card series";
+  const latest = g.works[g.works.length - 1];
+  card.appendChild(cover(latest, "card-cover"));
+  const tot = g.works.reduce((a, w) => a + totalSec(w), 0);
+  const pr = tot ? g.works.reduce((a, w) => a + progress(w, pos) * totalSec(w), 0) / tot : 0;
+  card.insertAdjacentHTML("beforeend", `<div class="badge">${g.works.length}作</div><div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
+  card.querySelector(".card-title").textContent = g.name;
+  card.querySelector("small").textContent = `シリーズ・${hm(tot)}`;
+  card.onclick = () => location.hash = "s=" + encodeURIComponent(g.name);
+  return card;
+}
+// items：作品の配列、またはシリーズ（groups の結果）の配列
+function shelfGrid(items, pos) {
   const grid = document.createElement("div"); grid.className = "shelf";
-  ws.forEach(w => {
+  items.forEach(it => {
+    if (it.works) { if (it.works.length > 1) { grid.appendChild(seriesCard(it, pos)); return; } it = it.works[0]; }
+    const w = it;
     const card = document.createElement("div"); card.className = "card";
     card.appendChild(cover(w, "card-cover"));
     const pr = progress(w, pos);
@@ -252,17 +295,22 @@ async function blobFor(t) {
   if (!b) { $("msg").textContent = "取ってきてるよ…"; b = await drive("files/" + t.id, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, t.id)); $("msg").textContent = ""; }
   return b;
 }
-async function playAt(i) {
+// fresh：頭から再生（自動で次へ・次へ・前へのとき。2026-12-03〜 確認で聴き直したあと、次の章が前の途中から始まらないように）
+async function playAt(i, fresh) {
   if (i < 0 || i >= queue.length) return;
   cur = i; const t = queue[i];
+  if (fresh && t.id) { const pos = store.get("pos", {}); if (pos[t.id] && !pos[t.id].done) { delete pos[t.id]; store.set("pos", pos); } }
   if (!t.id) { $("msg").textContent = "この章はまだドライブに無いよ（作っている途中かも）"; return; }
   $("bar").hidden = false; $("nowTitle").textContent = t.album + "　" + t.title.replace("_", " ");
   try {
     const b = await blobFor(t);
+    switching = true; userPaused = true;   // 章を入れかえるときの pause・emptied は「勝手に止まった」にしない
     if (objUrl) URL.revokeObjectURL(objUrl);
     objUrl = URL.createObjectURL(b); audio.src = objUrl;
+    setTimeout(() => switching = false, 1000);
     const p = store.get("pos", {})[t.id];
-    audio.currentTime = p && !p.done ? Math.max(0, p.t - 3) : 0;
+    audio.currentTime = !fresh && p && !p.done ? Math.max(0, p.t - 3) : 0;
+    userPaused = false;
     await audio.play();
     store.set("last", { id: t.id });
     setMedia(t);
@@ -278,19 +326,66 @@ async function setMedia(t) {
 }
 if ("mediaSession" in navigator) {
   const ms = navigator.mediaSession;
-  ms.setActionHandler("play", () => audio.play());
-  ms.setActionHandler("pause", () => audio.pause());
+  ms.setActionHandler("play", () => { userPaused = false; audio.play(); });
+  ms.setActionHandler("pause", () => { userPaused = true; audio.pause(); });
   ms.setActionHandler("seekbackward", () => audio.currentTime -= 15);
   ms.setActionHandler("seekforward", () => audio.currentTime += 30);
-  ms.setActionHandler("previoustrack", () => audio.currentTime > 5 ? audio.currentTime = 0 : playAt(cur - 1));
-  ms.setActionHandler("nexttrack", () => playAt(cur + 1));
+  ms.setActionHandler("previoustrack", () => audio.currentTime > 5 ? audio.currentTime = 0 : playAt(cur - 1, true));
+  ms.setActionHandler("nexttrack", () => playAt(cur + 1, true));
   try { ms.setActionHandler("seekto", d => audio.currentTime = d.seekTime); } catch {}
 }
 
-$("play").onclick = () => audio.paused ? audio.play() : audio.pause();
+// ---- 止まった記録（2026-12-03〜）：画面を消したあと勝手に止まる原因をつかむため ----
+// userPaused：ナソが自分で止めたとき true。false のまま pause が来たら「勝手に止まった」
+let userPaused = false, switching = false;
+const LOGMAX = 150;
+function log(ev, extra) {
+  const l = store.get("log", []);
+  const t = queue[cur];
+  l.push({ at: Date.now(), ev, tr: t ? t.album + " " + t.title.split("_")[0] : "", pos: Math.round(audio.currentTime || 0), vis: document.visibilityState[0], x: extra || "" });
+  store.set("log", l.slice(-LOGMAX));
+}
+["pause", "stalled", "waiting", "emptied", "abort"].forEach(e => audio.addEventListener(e, () => {
+  if (e === "pause" && audio.ended) return;                    // 章の終わりの pause は数えない
+  if ((e === "emptied" || e === "abort") && switching) return; // 章の切りかえのときの合図も数えない
+  log(e === "pause" ? (userPaused ? "止めた" : "勝手に止まった") : e);
+}));
+audio.addEventListener("play", () => log("再生"));
+audio.addEventListener("error", () => {
+  const c = audio.error?.code; log("エラー", "code " + c);
+  // 読みこみの失敗なら、同じ章を今の場所から読みなおす（1回だけ）
+  if (queue[cur] && !audio.dataset.retried) { audio.dataset.retried = "1"; const at = audio.currentTime; playAt(cur).then(() => { audio.currentTime = at; }); }
+});
+document.addEventListener("visibilitychange", () => {
+  log(document.visibilityState === "hidden" ? "画面を消した" : "画面をつけた");
+  if (document.visibilityState === "visible" && queue[cur] && audio.paused && !userPaused && !audio.ended) $("msg").textContent = `画面が消えている間に ${fmt(audio.currentTime)} で止まってた。▶ で続きから聴けるよ`;
+});
+document.addEventListener("freeze", () => log("凍結"));
+document.addEventListener("resume", () => log("凍結とけた"));
+window.addEventListener("pagehide", () => log("ページを閉じた"));
+// 起動したとき：前回、再生中のまま記録が途切れていたら、スマホにアプリごと止められた
+{
+  const l = store.get("log", []), last = l[l.length - 1], beat = store.get("beat", null);
+  if (beat && last && !["止めた", "勝手に止まった", "ページを閉じた", "エラー"].includes(last.ev)) {
+    l.push({ at: Date.now(), ev: "前回は再生中のまま途切れた", tr: beat.tr, pos: beat.pos, vis: "", x: "最後の合図 " + new Date(beat.at).toLocaleTimeString("ja-JP") });
+  }
+  l.push({ at: Date.now(), ev: "アプリを開いた", tr: "", pos: 0, vis: document.visibilityState[0], x: "" });
+  store.set("log", l.slice(-LOGMAX)); store.set("beat", null);
+}
+function logView() {
+  const d = document.createElement("details"); d.className = "stowed";
+  const l = store.get("log", []);
+  d.innerHTML = `<summary>止まった記録（${l.filter(x => /勝手|途切れ|エラー|stalled|凍結/.test(x.ev)).length}件のあやしい動き）</summary><div class="log"></div><button class="del" id="logclear">記録を消す</button>`;
+  d.querySelector(".log").textContent = l.slice().reverse().map(x =>
+    `${new Date(x.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })} ${x.ev}${x.tr ? " ｜" + x.tr + " " + fmt(x.pos) : ""}${x.vis === "h" ? " （画面オフ）" : ""}${x.x ? " ｜" + x.x : ""}`).join("\n");
+  d.querySelector("#logclear").onclick = () => { store.set("log", []); render(); };
+  return d;
+}
+
+$("play").onclick = () => { if (audio.paused) { userPaused = false; audio.play(); } else { userPaused = true; audio.pause(); } };
 $("back").onclick = () => audio.currentTime -= 15;
 $("fwd").onclick = () => audio.currentTime += 30;
-$("next").onclick = () => playAt(cur + 1);
+$("next").onclick = () => playAt(cur + 1, true);
 $("seek").oninput = e => audio.duration && (audio.currentTime = audio.duration * e.target.value / 1000);
 audio.onplay = audio.onpause = () => $("play").textContent = audio.paused ? "▶" : "❚❚";
 let lastSave = 0;
@@ -299,10 +394,12 @@ audio.ontimeupdate = () => {
   if (audio.duration) $("seek").value = audio.currentTime / audio.duration * 1000;
   if (Date.now() - lastSave > 5000 && queue[cur]) {
     lastSave = Date.now(); const pos = store.get("pos", {}); pos[queue[cur].id] = { t: audio.currentTime }; store.set("pos", pos);
+    if (!audio.paused) store.set("beat", { at: Date.now(), tr: queue[cur].album + " " + queue[cur].title.split("_")[0], pos: Math.round(audio.currentTime) });
+    delete audio.dataset.retried;
     try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: audio.currentTime, playbackRate: 1 }); } catch {}
   }
 };
-audio.onended = () => { const pos = store.get("pos", {}); pos[queue[cur].id] = { t: 0, done: true }; store.set("pos", pos); render(); playAt(cur + 1); };
+audio.onended = () => { log("章の終わり"); const pos = store.get("pos", {}); pos[queue[cur].id] = { t: 0, done: true }; store.set("pos", pos); render(); playAt(cur + 1, true); };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 works = store.get("lib", []); render();
