@@ -41,6 +41,8 @@ $("signin").onclick = () => { store.set("signedIn", true); tokenClient.requestAc
 
 async function ensureToken() {
   if (token && Date.now() < store.get("tokenExp", 0)) return;
+  // 2026-12-05 画面が消えているとログインの窓が出せず、待ちっぱなしで止まっていた → すぐあきらめて記録に残す
+  if (document.visibilityState === "hidden") { log("通行証切れ", "画面オフでドライブに行けない"); throw new Error("通行証切れ"); }
   await new Promise(ok => { const cb = tokenClient.callback; tokenClient.callback = r => { cb(r); tokenClient.callback = cb; ok(); }; tokenClient.requestAccessToken({ prompt: "" }); });
 }
 
@@ -131,7 +133,14 @@ function cover(w, cls) {
   jacketUrl(w).then(u => { if (u) { d.textContent = ""; d.style.backgroundImage = `url(${u})`; } }).catch(() => {});
   return d;
 }
-function playWork(w, i) { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder })); playAt(i); }
+function playWork(w, i) { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder })); playAt(i).then(() => fetchRest(i)); }
+// 2026-12-05 ログフォンで章の切れ目で止まる対策：画面がついていて通行証があるうちに、その作品の残りの章をぜんぶ取っておく
+// （1時間たつと通行証が切れて、画面オフのまま次の章を取りに行けなくなるため）
+let fetching = false;
+async function fetchRest(i) {
+  if (fetching) return; fetching = true;
+  try { for (let k = i + 1; k < queue.length; k++) if (queue[k].id) await blobFor(queue[k], true); } catch {} finally { fetching = false; }
+}
 
 // シリーズ（2026-12-03〜）：シリーズ.json の match の言葉が作品フォルダ名に入っていたら、ひとまとめにする
 function groups(ws) {
@@ -292,10 +301,18 @@ function renderWork(w) {
 function mark() { document.querySelectorAll(".track").forEach(e => e.classList.toggle("now", queue[cur]?.id === e.dataset.id)); }
 
 // ---- 再生 ----
-async function blobFor(t) {
+async function blobFor(t, quiet) {
   let b = await idb("readonly", s => s.get(t.id));
-  if (!b) { $("msg").textContent = "取ってきてるよ…"; b = await drive("files/" + t.id, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, t.id)); $("msg").textContent = ""; }
+  if (!b) { if (!quiet) $("msg").textContent = "取ってきてるよ…"; b = await drive("files/" + t.id, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, t.id)); if (!quiet) $("msg").textContent = ""; }
   return b;
+}
+// 2026-12-05 次の章を「すぐ鳴らせる形」で用意しておく。章が終わった瞬間に待ち時間なしで次を鳴らす
+// （待っている間に音が途切れると、スマホがページを眠らせて次が始まらないため）
+let ready = null;   // { id, url }
+async function prepareNext() {
+  const n = queue[cur + 1];
+  if (!n || !n.id || ready?.id === n.id) return;
+  try { const b = await blobFor(n, true); if (queue[cur + 1]?.id === n.id) { if (ready) URL.revokeObjectURL(ready.url); ready = { id: n.id, url: URL.createObjectURL(b) }; } } catch {}
 }
 // fresh：頭から再生（自動で次へ・次へ・前へのとき。2026-12-03〜 確認で聴き直したあと、次の章が前の途中から始まらないように）
 async function playAt(i, fresh) {
@@ -308,7 +325,8 @@ async function playAt(i, fresh) {
     const b = await blobFor(t);
     switching = true; userPaused = true;   // 章を入れかえるときの pause・emptied は「勝手に止まった」にしない
     if (objUrl) URL.revokeObjectURL(objUrl);
-    objUrl = URL.createObjectURL(b); audio.src = objUrl;
+    if (ready?.id === t.id) { objUrl = ready.url; ready = null; } else objUrl = URL.createObjectURL(b);
+    audio.src = objUrl;
     setTimeout(() => switching = false, 1000);
     const p = store.get("pos", {})[t.id];
     audio.currentTime = !fresh && p && !p.done ? Math.max(0, p.t - 3) : 0;
@@ -316,7 +334,7 @@ async function playAt(i, fresh) {
     await audio.play();
     store.set("last", { id: t.id });
     setMedia(t);
-    if (queue[i + 1]) blobFor(queue[i + 1]).catch(() => {});   // 次の章を先に取っておく
+    prepareNext();   // 次の章を先に取って、すぐ鳴らせる形にしておく
   } catch (e) { $("msg").textContent = "再生できなかった（" + e.message + "）"; }
   mark();
 }
@@ -401,7 +419,26 @@ audio.ontimeupdate = () => {
     try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: audio.currentTime, playbackRate: 1 }); } catch {}
   }
 };
-audio.onended = () => { log("章の終わり"); const pos = store.get("pos", {}); pos[queue[cur].id] = { t: 0, done: true }; store.set("pos", pos); render(); playAt(cur + 1, true); };
+audio.onended = () => {
+  log("章の終わり");
+  const pos = store.get("pos", {}); pos[queue[cur].id] = { t: 0, done: true };
+  const n = queue[cur + 1];
+  // 2026-12-05 用意ができていれば、待たずにその場で次を鳴らす（記録・画面の書きかえは鳴らしたあと）
+  if (n && ready?.id === n.id) {
+    switching = true; userPaused = false;
+    if (objUrl) URL.revokeObjectURL(objUrl);
+    objUrl = ready.url; ready = null; cur += 1;
+    delete pos[n.id];
+    audio.src = objUrl; audio.currentTime = 0;
+    audio.play().then(() => { store.set("last", { id: n.id }); setMedia(n); prepareNext(); }).catch(e => log("次の章を鳴らせなかった", e.name));
+    setTimeout(() => switching = false, 1000);
+    store.set("pos", pos);
+    $("nowTitle").textContent = n.album + "　" + n.title.replace("_", " ");
+    render();
+    return;
+  }
+  store.set("pos", pos); render(); playAt(cur + 1, true);
+};
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 works = store.get("lib", []); render();
