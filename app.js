@@ -123,6 +123,8 @@ function nextIndex(w, pos) {           // 続きから：聴きかけの章 → 
   const j = w.tracks.findIndex(t => t.id && !pos[t.id]?.done); if (j >= 0) return j;
   const k = w.tracks.findIndex(t => t.id); return k >= 0 ? k : 0;
 }
+// 2026-12-04 ナソ「台本と同じ通し番号をタイトルの頭に」→ フォルダ名の頭の数字を見せる（表示だけ。中の名前は変えない）
+const numTitle = w => { const n = (w.folder || "").match(/^\d+/); return n ? n[0] + " " + w.title : w.title; };
 function cover(w, cls) {
   const d = document.createElement("div"); d.className = cls;
   d.textContent = w.title.slice(0, 1);
@@ -164,7 +166,7 @@ function renderShelf() {
     c.appendChild(cover(lw, "resume-cover"));
     const tx = document.createElement("div"); tx.className = "resume-text";
     tx.innerHTML = `<small>続きを聴く</small><b></b><span></span>`;
-    tx.querySelector("b").textContent = lw.title;
+    tx.querySelector("b").textContent = numTitle(lw);
     tx.querySelector("span").textContent = t.title.replace("_", " ") + (pos[t.id]?.t ? "　" + fmt(pos[t.id].t) + "〜" : "");
     c.appendChild(tx);
     const pb = document.createElement("button"); pb.className = "btn-main resume-play"; pb.textContent = "▶";
@@ -220,7 +222,7 @@ function shelfGrid(items, pos) {
     card.appendChild(cover(w, "card-cover"));
     const pr = progress(w, pos);
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
-    card.querySelector(".card-title").textContent = w.title;
+    card.querySelector(".card-title").textContent = numTitle(w);
     card.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
     card.onclick = () => location.hash = "w=" + encodeURIComponent(w.folder);
     grid.appendChild(card);
@@ -244,7 +246,7 @@ function renderWork(w) {
   head.appendChild(cover(w, "detail-cover"));
   const info = document.createElement("div");
   info.innerHTML = `<div class="work-title"></div><small></small><div class="bar-bg"><div class="bar-fg"></div></div>`;
-  info.querySelector(".work-title").textContent = w.title;
+  info.querySelector(".work-title").textContent = numTitle(w);
   info.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}`;
   info.querySelector(".bar-fg").style.width = (progress(w, pos) * 100).toFixed(0) + "%";
   const i0 = nextIndex(w, pos);
