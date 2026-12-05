@@ -1,5 +1,5 @@
 // ナソの書斎：ドライブの音声作品を聴くプレイヤー
-// - ドライブは「読むだけ」の許可。音声は一度落としたらスマホの中（IndexedDB）にとっておく
+// - ドライブは「読むだけ」の許可（＋このアプリが作った「書斎の頼み」フォルダにだけ書ける）。音声は一度落としたらスマホの中（IndexedDB）にとっておく
 // - 続きから再生：曲ごとの位置を5秒おきに覚える
 // - ロック画面・通知バーの操作：Media Session
 const $ = id => document.getElementById(id);
@@ -26,18 +26,20 @@ async function idb(mode, fn) {
 window.gsiReady = () => {
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: window.CLIENT_ID,
-    scope: "https://www.googleapis.com/auth/drive.readonly",
+    scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
     callback: r => { if (r.access_token) { token = r.access_token; store.set("token", token); store.set("tokenExp", Date.now() + (r.expires_in - 60) * 1000); $("login").hidden = true; if (!window.loaded) { window.loaded = true; load(); } } },
   });
   // 開き直したとき：通行証がまだ有効（1時間）なら、そのまま使う。切れていたら、
   // とってある一覧と音声で聴けるようにしておき、ドライブが要るとき（新しい章・更新）だけログインする
   const saved = store.get("token", null);
-  if (saved && Date.now() < store.get("tokenExp", 0)) { token = saved; window.loaded = true; load(); }
+  // 2026-12-06 書斎から PC に頼む（📌・🗑）ための許可を足した → 一度だけログインし直してもらう
+  if (!store.get("scope2", false)) { $("login").hidden = false; $("login").querySelector("p").textContent = "ワサビの部屋のボタン（📌・🗑）を使えるように、一度だけログインし直してね。"; }
+  if (saved && Date.now() < store.get("tokenExp", 0) && store.get("scope2", false)) { token = saved; window.loaded = true; load(); }
   else if (!store.get("signedIn", false) || !works.length) $("login").hidden = false;
   else $("msg").innerHTML = '新しい作品を見るときは <button id="refresh">ドライブを見る</button>';
   const rb = $("refresh"); if (rb) rb.onclick = () => { window.loaded = false; tokenClient.requestAccessToken({ prompt: "" }); };
 };
-$("signin").onclick = () => { store.set("signedIn", true); tokenClient.requestAccessToken({ prompt: "consent" }); };
+$("signin").onclick = () => { store.set("signedIn", true); store.set("scope2", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
 
 async function ensureToken() {
   if (token && Date.now() < store.get("tokenExp", 0)) return;
@@ -186,7 +188,10 @@ function renderShelf() {
   }
   // しまった作品（2026-11-30〜）：棚から隠して、いちばん下の「しまった作品」にまとめる。消えはしない
   const hidden = store.get("hidden", []);
-  const shown = works.filter(w => !hidden.includes(w.folder)), stowed = works.filter(w => hidden.includes(w.folder));
+  // 2026-12-06 ワサビの部屋（🎙で作った章が入る）は、しまえない・シリーズにも入れない・いつも先頭
+  const room = works.filter(w => w.room);
+  if (room.length) { const rh = document.createElement("h2"); rh.textContent = "ワサビの部屋"; list.appendChild(rh); list.appendChild(shelfGrid(room, pos)); }
+  const shown = works.filter(w => !w.room && !hidden.includes(w.folder)), stowed = works.filter(w => !w.room && hidden.includes(w.folder));
   const gs = groups(shown);
   const h = document.createElement("h2"); h.textContent = `作品（${gs.length}シリーズ・${shown.length}作）`; list.appendChild(h);
   list.appendChild(shelfGrid(gs, pos));
@@ -232,7 +237,7 @@ function shelfGrid(items, pos) {
     const pr = progress(w, pos);
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
     card.querySelector(".card-title").textContent = numTitle(w);
-    card.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
+    card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
     card.onclick = () => location.hash = "w=" + encodeURIComponent(w.folder);
     grid.appendChild(card);
   });
@@ -242,6 +247,55 @@ function setHidden(folder, on) {
   const h = store.get("hidden", []).filter(f => f !== folder);
   if (on) h.push(folder);
   store.set("hidden", h);
+}
+
+// ---- ワサビの部屋の章を、PC に頼む（2026-12-06〜）----
+// 中身：{ do: "insert"（本編に入れる）か "botsu"（ボツ）, ch: 部屋の章番号 }。PC の _しくみ\shosai_watch.py が見て実行する
+const ASK_DIR = "書斎の頼み";
+async function askFolder() {
+  let id = store.get("askDir", null);
+  if (id) return id;
+  const q = `name='${ASK_DIR}' and mimeType='application/vnd.google-apps.folder' and 'root' in parents and trashed=false`;
+  id = (await drive("files", { q, fields: "files(id)", pageSize: 1 })).files[0]?.id;
+  if (!id) {
+    const r = await fetch("https://www.googleapis.com/drive/v3/files?fields=id", { method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: ASK_DIR, mimeType: "application/vnd.google-apps.folder" }) });
+    if (!r.ok) throw new Error("フォルダを作れない " + r.status);
+    id = (await r.json()).id;
+  }
+  store.set("askDir", id); return id;
+}
+async function askPC(job) {
+  await ensureToken();
+  const dir = await askFolder();
+  const name = `頼み_${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  const b = "shosai" + Math.random().toString(36).slice(2);
+  const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [dir] })}\r\n` +
+               `--${b}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(job)}\r\n--${b}--`;
+  const r = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", { method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "multipart/related; boundary=" + b }, body });
+  if (r.status === 404) store.set("askDir", null);   // フォルダが消されていたら、次は作り直す
+  if (r.status === 401 || r.status === 403) { store.set("tokenExp", 0); token = null; store.set("scope2", false); throw new Error("ログインし直してね（" + r.status + "）"); }
+  if (!r.ok) throw new Error("ドライブ " + r.status);
+}
+function roomButtons(t) {
+  const asked = store.get("asked", {}), key = String(t.ch);
+  const row = document.createElement("div"); row.className = "room-row";
+  if (asked[key]) { row.innerHTML = `<small></small>`; row.querySelector("small").textContent = asked[key] === "insert" ? "📌 PC に「本編に入れて」と頼んだよ（入ったら部屋から消える）" : "🗑 PC に「ボツ」と頼んだよ"; return row; }
+  const btn = (label, what, ask) => {
+    const b = document.createElement("button"); b.className = "room-btn"; b.textContent = label;
+    b.onclick = async e => {
+      e.stopPropagation();
+      if (!confirm(ask)) return;
+      b.disabled = true; b.textContent = "頼んでいるところ…";
+      try { await askPC({ do: what, ch: t.ch }); const a = store.get("asked", {}); a[key] = what; store.set("asked", a); render(); }
+      catch (err) { b.disabled = false; b.textContent = label; alert("頼めなかった：" + err.message); }
+    };
+    row.appendChild(b);
+  };
+  if (t.target) btn("📌 本編に入れる", "insert", `聞いて OK だった？\n「${t.target}」のワサビを、この章の音声に入れかえるよう PC に頼むよ。`);
+  btn("🗑 ボツ", "botsu", "この章をボツにする？（PC がゴミ箱行きフォルダへ移すよ）");
+  return row;
 }
 
 function renderWork(w) {
@@ -260,15 +314,20 @@ function renderWork(w) {
   info.querySelector(".bar-fg").style.width = (progress(w, pos) * 100).toFixed(0) + "%";
   const i0 = nextIndex(w, pos);
   const pb = document.createElement("button"); pb.className = "btn-main play-work";
-  pb.textContent = Object.keys(pos).some(id => w.tracks.some(t => t.id === id)) ? `▶ 続きから（${w.tracks[i0].title.split("_")[0]}）` : "▶ 最初から聴く";
+  pb.textContent = Object.keys(pos).some(id => w.tracks.some(t => t.id === id)) ? `▶ 続きから（${w.tracks[i0]?.title.split("_")[0]}）` : "▶ 最初から聴く";
   pb.onclick = () => playWork(w, i0);
-  info.appendChild(pb);
+  if (w.tracks.length) info.appendChild(pb);
+  if (w.room) {
+    const hint = document.createElement("small"); hint.className = "room-hint";
+    hint.textContent = "聞いて OK なら「📌 本編に入れる」、いらないなら「🗑 ボツ」。PC が入れたら（数分）、この章は部屋から消えるよ。";
+    info.appendChild(hint);
+  }
   // しまう／棚に戻す
   const isHidden = store.get("hidden", []).includes(w.folder);
   const hb = document.createElement("button"); hb.className = "del";
   hb.textContent = isHidden ? "棚に戻す" : "しまう（棚から隠す）";
   hb.onclick = () => { setHidden(w.folder, !isHidden); isHidden ? render() : (location.hash = ""); };
-  info.appendChild(hb);
+  if (!w.room) info.appendChild(hb);
   head.appendChild(info); el.appendChild(head);
   // 作品ごとに「スマホから消す」（元はドライブに残る）
   cachedSize(w).then(({ n, bytes }) => {
@@ -294,6 +353,7 @@ function renderWork(w) {
       if (!t.id) tr.style.opacity = "0.45";   // ドライブにまだ無い章（作っている途中など）は押せない
       else tr.onclick = () => playWork(w, i);
       el.appendChild(tr);
+      if (w.room && t.ch) el.appendChild(roomButtons(t));
     });
     list.appendChild(el);
   }
