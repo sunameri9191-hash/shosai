@@ -192,9 +192,17 @@ function renderShelf() {
   const room = works.filter(w => w.room);
   if (room.length) { const rh = document.createElement("h2"); rh.textContent = "ワサビの部屋"; list.appendChild(rh); list.appendChild(shelfGrid(room, pos)); }
   const shown = works.filter(w => !w.room && !hidden.includes(w.folder)), stowed = works.filter(w => !w.room && hidden.includes(w.folder));
-  const gs = groups(shown);
+  const gs = sortShelf(groups(shown));
   const h = document.createElement("h2"); h.textContent = `作品（${gs.length}シリーズ・${shown.length}作）`; list.appendChild(h);
-  list.appendChild(shelfGrid(gs, pos));
+  const sg = shelfGrid(gs, pos); enableSort(sg); list.appendChild(sg);
+  const hint = document.createElement("small"); hint.className = "sort-hint";
+  hint.textContent = "長押しでカードが浮いたら、好きな場所へ動かせるよ。";
+  if (store.get("order", []).length) {
+    const rb = document.createElement("button"); rb.className = "del"; rb.textContent = "並びを新しい順に戻す";
+    rb.onclick = () => { if (confirm("自分で決めた並びを消して、新しい作品が上の順に戻す？")) { store.set("order", []); render(); } };
+    hint.appendChild(rb);
+  }
+  list.appendChild(hint);
   if (stowed.length) {
     const d = document.createElement("details"); d.className = "stowed";
     d.innerHTML = `<summary>しまった作品（${stowed.length}）</summary>`;
@@ -223,8 +231,53 @@ function seriesCard(g, pos) {
   card.insertAdjacentHTML("beforeend", `<div class="badge">${g.works.length}作</div><div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
   card.querySelector(".card-title").textContent = g.name;
   card.querySelector("small").textContent = `シリーズ・${hm(tot)}`;
-  card.onclick = () => location.hash = "s=" + encodeURIComponent(g.name);
+  card.onclick = () => { if (Date.now() - justSorted > 500) location.hash = "s=" + encodeURIComponent(g.name); };
+  card.dataset.key = keyOf(g);
   return card;
+}
+// ---- 棚の並べかえ（2026-12-08 ナソ「ホールドするとカードが浮かんで自由な順番に」「最新の作品は上に」）----
+// 並びはスマホの中（localStorage の order）に、カードの鍵（s:シリーズ名／w:作品フォルダ）の順で覚える。
+// 覚えていないカード（新しい作品・新しくシリーズになったもの）は、いちばん上に新しい順で出す。
+const keyOf = it => it.works ? (it.works.length > 1 ? "s:" + it.name : "w:" + it.works[0].folder) : "w:" + it.folder;
+const numOf = it => Math.max(...(it.works || [it]).map(w => parseInt(w.folder, 10) || 0));
+function sortShelf(items) {
+  const order = store.get("order", []);
+  const known = items.filter(it => order.includes(keyOf(it))).sort((a, b) => order.indexOf(keyOf(a)) - order.indexOf(keyOf(b)));
+  const fresh = items.filter(it => !order.includes(keyOf(it))).sort((a, b) => numOf(b) - numOf(a));
+  return [...fresh, ...known];
+}
+let justSorted = 0;   // 並べかえた直後の「タップ」で作品が開かないように
+function enableSort(grid) {
+  let timer = null, drag = null, sx = 0, sy = 0;
+  const place = t => { drag.style.transform = `translate(${t.pageX - sx}px, ${t.pageY - sy}px) scale(1.06)`; };
+  grid.addEventListener("touchstart", e => {
+    const card = e.target.closest(".card"); if (!card || e.touches.length > 1) return;
+    const t = e.touches[0]; sx = t.pageX; sy = t.pageY;
+    clearTimeout(timer);
+    timer = setTimeout(() => { drag = card; card.classList.add("lift"); grid.classList.add("sorting"); try { navigator.vibrate(30); } catch {} }, 450);
+  }, { passive: true });
+  grid.addEventListener("touchmove", e => {
+    const t = e.touches[0];
+    if (!drag) { if (Math.hypot(t.pageX - sx, t.pageY - sy) > 10) clearTimeout(timer); return; }
+    e.preventDefault();
+    const over = document.elementFromPoint(t.clientX, t.clientY)?.closest(".card");
+    if (over && over !== drag && over.parentNode === grid) {
+      const kids = [...grid.children], b = drag.getBoundingClientRect();
+      kids.indexOf(drag) < kids.indexOf(over) ? over.after(drag) : over.before(drag);
+      const a = drag.getBoundingClientRect(); sx += a.left - b.left; sy += a.top - b.top;
+    }
+    place(t);
+    if (t.clientY < 70) scrollBy(0, -14); else if (t.clientY > innerHeight - 170) scrollBy(0, 14);   // 端に寄せたら棚ごと動かす
+  }, { passive: false });
+  const end = () => {
+    clearTimeout(timer); if (!drag) return;
+    drag.classList.remove("lift"); drag.style.transform = ""; grid.classList.remove("sorting"); drag = null;
+    const keys = [...grid.children].map(c => c.dataset.key);
+    store.set("order", [...keys, ...store.get("order", []).filter(k => !keys.includes(k))]);   // しまった作品の鍵も残しておく
+    justSorted = Date.now();
+  };
+  grid.addEventListener("touchend", end); grid.addEventListener("touchcancel", end);
+  grid.addEventListener("contextmenu", e => e.preventDefault());
 }
 // items：作品の配列、またはシリーズ（groups の結果）の配列
 function shelfGrid(items, pos) {
@@ -238,7 +291,8 @@ function shelfGrid(items, pos) {
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
     card.querySelector(".card-title").textContent = numTitle(w);
     card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
-    card.onclick = () => location.hash = "w=" + encodeURIComponent(w.folder);
+    card.onclick = () => { if (Date.now() - justSorted > 500) location.hash = "w=" + encodeURIComponent(w.folder); };
+    card.dataset.key = keyOf(w);
     grid.appendChild(card);
   });
   return grid;
