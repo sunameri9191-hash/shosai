@@ -73,15 +73,25 @@ async function load() {
     const libId = await child(root, "ライブラリ.json");
     const lib = await drive("files/" + libId, { alt: "media" });
     const ids = store.get("ids", {});
-    for (const w of lib.works) {
-      const wid = ids[w.folder] ||= await child(root, w.folder);
+    let hidden = store.get("hidden", []);
+    // 2026-12-10 作品フォルダは毎回さがし直す（前は一度覚えた場所を使い回していた）。
+    // 古い版を片づけて同じ名前で作り直した作品（12/8 の龍神セイハ 02・03）が、古いフォルダを見に行ったり、
+    // 古い版をしまった印のせいで新しい版まで「しまった作品」に隠れたりしていたため。場所が変わっていたら覚えを捨てて、棚に出す
+    await Promise.all(lib.works.map(async w => {
+      const wid = await child(root, w.folder);
+      if (!wid) { w.tracks.forEach(t => t.id = undefined); return; }   // まだドライブに無い（同期の途中など）
+      if (ids[w.folder] && ids[w.folder] !== wid) {
+        delete ids[w.folder + "/mp3"]; if (w.jacket) delete ids[w.jacket];
+        hidden = hidden.filter(f => f !== w.folder);
+      }
+      ids[w.folder] = wid;
       const mp3dir = ids[w.folder + "/mp3"] ||= await child(wid, "mp3");
-      const r = await drive("files", { q: `'${mp3dir}' in parents and trashed=false`, fields: "files(id,name)", pageSize: 200 });
+      const r = mp3dir ? await drive("files", { q: `'${mp3dir}' in parents and trashed=false`, fields: "files(id,name)", pageSize: 200 }) : { files: [] };
       const byName = Object.fromEntries(r.files.map(f => [f.name, f.id]));
       w.tracks.forEach(t => t.id = byName[t.file.split("/").pop()]);
       if (w.jacket) w.jacketId = ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop());
-    }
-    store.set("ids", ids);
+    }));
+    store.set("ids", ids); store.set("hidden", hidden);
     const pos = store.get("pos", {}); if ("undefined" in pos) { delete pos["undefined"]; store.set("pos", pos); }  // 無い章の位置が混ざっていたのを掃除
     // シリーズの目録（2026-12-03〜。無くても動く）
     try { const sid = await child(root, "シリーズ.json"); if (sid) store.set("series", (await drive("files/" + sid, { alt: "media" })).series || []); } catch {}
