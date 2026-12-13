@@ -17,6 +17,11 @@ const db = new Promise((ok, ng) => {
   r.onupgradeneeded = () => r.result.createObjectStore("audio");
   r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error);
 });
+// 2026-12-13 スマホに保存した章の一覧（IndexedDB の鍵）。棚・章の一覧に「保存ずみ」を出すのに使う
+let saved = new Set();
+const savedReady = db.then(d => new Promise(ok => { const q = d.transaction("audio").objectStore("audio").getAllKeys(); q.onsuccess = () => { saved = new Set(q.result); ok(); }; q.onerror = () => ok(); })).catch(() => {});
+// 保存した音声を、スマホの空き容量が減っても勝手に消されないようにお願いしておく
+try { navigator.storage?.persist?.(); } catch {}
 async function idb(mode, fn) {
   const d = await db;
   return new Promise((ok, ng) => { const t = d.transaction("audio", mode); const q = fn(t.objectStore("audio")); q.onsuccess = () => ok(q.result); q.onerror = () => ng(q.error); });
@@ -81,7 +86,7 @@ async function load() {
       const wid = await child(root, w.folder);
       if (!wid) { w.tracks.forEach(t => t.id = undefined); return; }   // まだドライブに無い（同期の途中など）
       if (ids[w.folder] && ids[w.folder] !== wid) {
-        delete ids[w.folder + "/mp3"]; if (w.jacket) delete ids[w.jacket];
+        delete ids[w.folder + "/mp3"]; delete ids[w.folder + "/ogg"]; delete ids[w.folder + "/jsmall"]; if (w.jacket) delete ids[w.jacket];
         hidden = hidden.filter(f => f !== w.folder);
       }
       ids[w.folder] = wid;
@@ -89,7 +94,15 @@ async function load() {
       const r = mp3dir ? await drive("files", { q: `'${mp3dir}' in parents and trashed=false`, fields: "files(id,name)", pageSize: 200 }) : { files: [] };
       const byName = Object.fromEntries(r.files.map(f => [f.name, f.id]));
       w.tracks.forEach(t => t.id = byName[t.file.split("/").pop()]);
-      if (w.jacket) w.jacketId = ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop());
+      // 2026-12-13 軽い版（ogg＝Opus 48kbps、mp3 の半分以下）があれば、そちらを落とす。続きの位置や保存の鍵は今までどおり mp3 の id
+      const oggdir = ids[w.folder + "/ogg"] ||= await child(wid, "ogg");
+      if (oggdir) {
+        const o = await drive("files", { q: `'${oggdir}' in parents and trashed=false`, fields: "files(id,name)", pageSize: 200 });
+        const byStem = Object.fromEntries(o.files.map(f => [f.name.replace(/\.ogg$/, ""), f.id]));
+        w.tracks.forEach(t => t.lid = byStem[t.file.split("/").pop().replace(/\.mp3$/, "")]);
+      }
+      const small = ids[w.folder + "/jsmall"] ||= await child(wid, "ジャケット_小.jpg");
+      if (w.jacket) w.jacketId = small || (ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop()));
     }));
     store.set("ids", ids); store.set("hidden", hidden);
     const pos = store.get("pos", {}); if ("undefined" in pos) { delete pos["undefined"]; store.set("pos", pos); }  // 無い章の位置が混ざっていたのを掃除
@@ -99,7 +112,7 @@ async function load() {
     $("msg").textContent = "";
   } catch (e) {
     works = store.get("lib", []);
-    $("msg").textContent = "ドライブに届かなかったので、前の一覧を出してるよ（" + e.message + "）";
+    $("msg").textContent = navigator.onLine === false ? "オフラインだよ。スマホに保存した作品（✓）は聞けるよ" : "ドライブに届かなかったので、前の一覧を出してるよ（" + e.message + "）";
   }
   render();
 }
@@ -145,7 +158,32 @@ function cover(w, cls) {
   jacketUrl(w).then(u => { if (u) { d.textContent = ""; d.style.backgroundImage = `url(${u})`; } }).catch(() => {});
   return d;
 }
-function playWork(w, i) { queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder })); playAt(i).then(() => fetchRest(i)); }
+function playWork(w, i) {
+  const t = w.tracks[i];
+  // 2026-12-13 節約モード：保存していない章を鳴らすときは、通信を使うことを先に聞く
+  if (saver() && t?.id && !saved.has(t.id) && !confirm(`この章はまだスマホに保存してないよ。いまの回線で落として聞く？（約${mb(trackBytes(t))}MB）\nWi-Fi のときに作品の「⬇ スマホに保存」を押しておくと、通信なしで聞けるよ。`)) return;
+  queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder }));
+  playAt(i).then(() => { if (!saver()) fetchRest(i); });
+}
+// ---- スマホに保存・節約モード（2026-12-13 ナソ「作品をDLする形にして、オフラインでも聞けるように」。スマホの通信量を30GB以内に）----
+const saver = () => store.get("saver", true);   // 節約モード（はじめは ON）：保存していない章を勝手に先取りしない
+const mb = b => Math.max(1, Math.round(b / 1048576));
+const trackBytes = t => t.lid && t.sec ? t.sec * 6200 : (t.bytes || (t.sec || 0) * 12000);   // ogg は 48kbps ≒ 1秒6KB
+function savedCount(w) { const ts = w.tracks.filter(t => t.id); const n = ts.filter(t => saved.has(t.id)).length; return { n, all: ts.length > 0 && n === ts.length }; }
+let saving = null;   // いま保存している作品のフォルダ
+async function saveWork(w, btn) {
+  if (saving) return;
+  saving = w.folder;
+  try { await navigator.storage?.persist?.(); } catch {}
+  const ts = w.tracks.filter(t => t.id && !saved.has(t.id));
+  let k = 0;
+  try {
+    for (const t of ts) { btn.textContent = `保存しているよ… ${++k}/${ts.length}`; await blobFor(t, true); }
+    try { await jacketUrl(w); } catch {}
+    btn.textContent = "✓ 保存できた";
+  } catch (e) { alert("保存がとちゅうで止まった：" + e.message + "\nもう一度押すと、続きから保存するよ。"); }
+  finally { saving = null; setTimeout(render, 800); }
+}
 // 2026-12-05 ログフォンで章の切れ目で止まる対策：画面がついていて通行証があるうちに、その作品の残りの章をぜんぶ取っておく
 // （1時間たつと通行証が切れて、画面オフのまま次の章を取りに行けなくなるため）
 let fetching = false;
@@ -219,6 +257,10 @@ function renderShelf() {
     d.appendChild(shelfGrid(stowed, pos));
     list.appendChild(d);
   }
+  const sw = document.createElement("label"); sw.className = "saver";
+  sw.innerHTML = `<input type="checkbox"> 節約モード（保存していない章は、聞く前に確かめる・先取りしない）`;
+  const cb = sw.querySelector("input"); cb.checked = saver(); cb.onchange = () => store.set("saver", cb.checked);
+  list.appendChild(sw);
   list.appendChild(logView());
 }
 // シリーズの中：作品をならべる
@@ -300,7 +342,8 @@ function shelfGrid(items, pos) {
     const pr = progress(w, pos);
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
     card.querySelector(".card-title").textContent = numTitle(w);
-    card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "");
+    const sv = savedCount(w);
+    card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "") + (sv.all ? "・✓保存" : sv.n ? `・${sv.n}章保存` : "");
     card.onclick = () => { if (Date.now() - justSorted > 500) location.hash = "w=" + encodeURIComponent(w.folder); };
     card.dataset.key = keyOf(w);
     grid.appendChild(card);
@@ -393,6 +436,15 @@ function renderWork(w) {
   hb.onclick = () => { setHidden(w.folder, !isHidden); isHidden ? render() : (location.hash = ""); };
   if (!w.room) info.appendChild(hb);
   head.appendChild(info); el.appendChild(head);
+  // 2026-12-13 作品ごと「スマホに保存」→ 通信なしで聞ける
+  if (w.tracks.some(t => t.id)) {
+    const sv = savedCount(w), rest = w.tracks.filter(t => t.id && !saved.has(t.id));
+    const sb = document.createElement("button"); sb.className = sv.all ? "del" : "save-btn";
+    sb.textContent = saving === w.folder ? "保存しているよ…" : sv.all ? "✓ スマホに保存ずみ（通信なしで聞けるよ）" : `⬇ スマホに保存（${sv.n ? "残り" : "全"}${rest.length}章・約${mb(rest.reduce((a, t) => a + trackBytes(t), 0))}MB）`;
+    if (!sv.all) sb.onclick = () => saveWork(w, sb);
+    info.appendChild(sb);
+    if (!sv.all) { const sh = document.createElement("small"); sh.className = "room-hint"; sh.textContent = "Wi-Fi のときに押してね。"; info.appendChild(sh); }
+  }
   // 作品ごとに「スマホから消す」（元はドライブに残る）
   cachedSize(w).then(({ n, bytes }) => {
     if (!n) return;
@@ -401,7 +453,7 @@ function renderWork(w) {
     b.onclick = async () => {
       if (!confirm(`「${w.title}」をスマホから消して、棚からしまう？\nドライブの元のファイルは消えないよ。「しまった作品」からいつでも戻せる。`)) return;
       if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
-      for (const t of w.tracks) if (t.id) await idb("readwrite", s => s.delete(t.id));
+      for (const t of w.tracks) if (t.id) { await idb("readwrite", s => s.delete(t.id)); saved.delete(t.id); }
       setHidden(w.folder, true); location.hash = "";
     };
     info.appendChild(b);
@@ -413,7 +465,7 @@ function renderWork(w) {
       tr.innerHTML = `<span></span><small></small>`;
       tr.querySelector("span").textContent = t.title.replace("_", " ");
       const len = t.sec ? fmt(t.sec) : "";
-      tr.querySelector("small").textContent = !t.id ? "作り直し中" : p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len;
+      tr.querySelector("small").textContent = (!t.id ? "作り直し中" : p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len) + (t.id && saved.has(t.id) ? " ✓" : "");
       if (!t.id) tr.style.opacity = "0.45";   // ドライブにまだ無い章（作っている途中など）は押せない
       else tr.onclick = () => playWork(w, i);
       el.appendChild(tr);
@@ -427,7 +479,13 @@ function mark() { document.querySelectorAll(".track").forEach(e => e.classList.t
 // ---- 再生 ----
 async function blobFor(t, quiet) {
   let b = await idb("readonly", s => s.get(t.id));
-  if (!b) { if (!quiet) $("msg").textContent = "取ってきてるよ…"; b = await drive("files/" + t.id, { alt: "media" }, "blob"); await idb("readwrite", s => s.put(b, t.id)); if (!quiet) $("msg").textContent = ""; }
+  if (!b) {
+    if (!quiet) $("msg").textContent = "取ってきてるよ…";
+    b = await drive("files/" + (t.lid || t.id), { alt: "media" }, "blob");
+    if (t.lid && !/ogg|opus/.test(b.type)) b = new Blob([b], { type: "audio/ogg" });
+    await idb("readwrite", s => s.put(b, t.id)); saved.add(t.id);
+    if (!quiet) $("msg").textContent = "";
+  }
   return b;
 }
 // 2026-12-05 次の章を「すぐ鳴らせる形」で用意しておく。章が終わった瞬間に待ち時間なしで次を鳴らす
@@ -565,4 +623,5 @@ audio.onended = () => {
 };
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
-works = store.get("lib", []); render();
+works = store.get("lib", []); savedReady.then(render);
+if (navigator.onLine === false) $("msg").textContent = "オフラインだよ。スマホに保存した作品（✓）は聞けるよ";
