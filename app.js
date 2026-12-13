@@ -170,6 +170,13 @@ const saver = () => store.get("saver", true);   // 節約モード（はじめ�
 const mb = b => Math.max(1, Math.round(b / 1048576));
 const trackBytes = t => t.lid && t.sec ? t.sec * 6200 : (t.bytes || (t.sec || 0) * 12000);   // ogg は 48kbps ≒ 1秒6KB
 function savedCount(w) { const ts = w.tracks.filter(t => t.id); const n = ts.filter(t => saved.has(t.id)).length; return { n, all: ts.length > 0 && n === ts.length }; }
+// 2026-12-13 ナソ「ダウンロードし終わった作品は、ジャケットの隅に印を」：ぜんぶ保存＝右下に緑の丸（↓✓）、とちゅう＝「3/7」の小さな札
+function savedMark(el, done, of) {
+  const wrap = document.createElement("div"); wrap.className = "cover-wrap"; wrap.appendChild(el);
+  if (of > 0 && done >= of) wrap.insertAdjacentHTML("beforeend", `<div class="saved-mark" title="スマホに保存ずみ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9m-4-4 4 4 4-4M6 19h12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`);
+  else if (done > 0) { const p = document.createElement("div"); p.className = "saved-part"; p.textContent = `${done}/${of}`; wrap.appendChild(p); }
+  return wrap;
+}
 let saving = null;   // いま保存している作品のフォルダ
 async function saveWork(w, btn) {
   if (saving) return;
@@ -277,7 +284,7 @@ function renderSeries(g) {
 function seriesCard(g, pos) {
   const card = document.createElement("div"); card.className = "card series";
   const latest = g.works[g.works.length - 1];
-  card.appendChild(cover(latest, "card-cover"));
+  card.appendChild(savedMark(cover(latest, "card-cover"), g.works.filter(w => savedCount(w).all).length, g.works.length));
   const tot = g.works.reduce((a, w) => a + totalSec(w), 0);
   const pr = tot ? g.works.reduce((a, w) => a + progress(w, pos) * totalSec(w), 0) / tot : 0;
   card.insertAdjacentHTML("beforeend", `<div class="badge">${g.works.length}作</div><div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
@@ -338,11 +345,11 @@ function shelfGrid(items, pos) {
     if (it.works) { if (it.works.length > 1) { grid.appendChild(seriesCard(it, pos)); return; } it = it.works[0]; }
     const w = it;
     const card = document.createElement("div"); card.className = "card";
-    card.appendChild(cover(w, "card-cover"));
+    const sv = savedCount(w);
+    card.appendChild(savedMark(cover(w, "card-cover"), sv.n, w.tracks.filter(t => t.id).length));
     const pr = progress(w, pos);
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
     card.querySelector(".card-title").textContent = numTitle(w);
-    const sv = savedCount(w);
     card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "") + (sv.all ? "・✓保存" : sv.n ? `・${sv.n}章保存` : "");
     card.onclick = () => { if (Date.now() - justSorted > 500) location.hash = "w=" + encodeURIComponent(w.folder); };
     card.dataset.key = keyOf(w);
