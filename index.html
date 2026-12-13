@@ -63,6 +63,38 @@ h2{font-size:15px;color:var(--sub);margin:20px 0 10px;font-weight:600}
 .series-name{color:var(--text);font-size:17px}
 .save-btn{display:block;width:100%;margin-top:8px;padding:8px 10px;font-size:14px;border-color:var(--accent);color:var(--accent)}
 .saver{display:flex;gap:8px;align-items:center;margin-top:24px;color:var(--sub);font-size:13px}
+/* 2026-12-13 新作のカルーセル */
+.carousel{display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -16px;padding:2px 16px 6px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.carousel::-webkit-scrollbar{display:none}
+.carousel .card{flex:0 0 min(42vw,170px);scroll-snap-align:start}
+.new-tag{position:absolute;top:6px;left:6px;background:#ff9b6a;color:#1b1830;font-size:11px;font-weight:800;border-radius:7px;padding:1px 7px;pointer-events:none}
+/* ボトムシート */
+#sheetBg{position:fixed;inset:0;background:rgba(8,6,20,.6);z-index:50;opacity:0;transition:opacity .2s}
+#sheetBg.open{opacity:1}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:51;max-height:86vh;overflow-y:auto;overscroll-behavior:contain;background:#221e3b;border-radius:20px 20px 0 0;box-shadow:0 -10px 30px rgba(0,0,0,.5);transform:translateY(100%);transition:transform .25s ease;padding-bottom:calc(12px + env(safe-area-inset-bottom))}
+#sheet.open{transform:translateY(0)}
+.sheet-grab{position:sticky;top:0;background:#221e3b;z-index:2;padding:8px 16px 12px;touch-action:none}
+.sheet-grab::before{content:"";display:block;width:42px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 12px}
+.sheet-head{display:flex;gap:12px;align-items:center}
+.sheet-head .detail-cover{width:84px;height:84px}
+.sheet-head > div:last-child{flex:1;min-width:0}
+.sheet-body{padding:0 16px}
+.sheet-body .track{padding:13px 4px}
+.sheet-more{display:block;margin:12px auto 4px}
+/* スマホに保存した作品（スワイプで消す） */
+.dl-list{display:flex;flex-direction:column;gap:8px}
+.dl-row{position:relative;border-radius:12px;overflow:hidden;background:#7a2a3a}
+.dl-row::before{content:"🗑 スマホから消す";position:absolute;right:16px;top:50%;transform:translateY(-50%);color:#ffd9df;font-size:13px;font-weight:700;opacity:.55;transition:opacity .15s}
+.dl-row.armed{background:#c8394f}.dl-row.armed::before{opacity:1;color:#fff}
+.dl-inner{position:relative;display:flex;gap:10px;align-items:center;background:var(--card);padding:8px;touch-action:pan-y;transition:transform .2s ease;-webkit-user-select:none;user-select:none}
+.dl-inner .card-cover{width:48px;height:48px;flex:none;font-size:20px;border-radius:8px}
+.dl-inner > div:last-child{flex:1;min-width:0}
+.dl-inner b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dl-inner small{color:var(--sub);font-size:12px}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(120px + env(safe-area-inset-bottom));z-index:60;background:#efeaff;color:#1b1830;border-radius:12px;padding:10px 12px 10px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 6px 20px rgba(0,0,0,.5);font-size:14px}
+#toast[hidden]{display:none}
+#toast span{flex:1}
+#toast button{background:#1b1830;color:#efeaff;border:none;font-weight:700;padding:8px 12px}
 .log{white-space:pre-wrap;font-size:11px;color:var(--sub);line-height:1.6;max-height:50vh;overflow:auto;background:#14112a;border-radius:8px;padding:8px}
 </style>
 </head>
@@ -82,6 +114,9 @@ h2{font-size:15px;color:var(--sub);margin:20px 0 10px;font-weight:600}
     <button id="next">次へ</button>
   </div>
 </div>
+<div id="sheetBg" hidden></div>
+<div id="sheet" hidden role="dialog" aria-modal="true"></div>
+<div id="toast" hidden><span></span><button>取り消す</button></div>
 <audio id="audio" preload="auto"></audio>
 <script src="config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer onload="window.gsiReady&&gsiReady()"></script>

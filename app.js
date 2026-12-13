@@ -189,7 +189,7 @@ async function saveWork(w, btn) {
     try { await jacketUrl(w); } catch {}
     btn.textContent = "✓ 保存できた";
   } catch (e) { alert("保存がとちゅうで止まった：" + e.message + "\nもう一度押すと、続きから保存するよ。"); }
-  finally { saving = null; setTimeout(render, 800); }
+  finally { saving = null; setTimeout(() => { render(); if (sheetWork === w) fillSheet(w); }, 800); }
 }
 // 2026-12-05 ログフォンで章の切れ目で止まる対策：画面がついていて通行証があるうちに、その作品の残りの章をぜんぶ取っておく
 // （1時間たつと通行証が切れて、画面オフのまま次の章を取りに行けなくなるため）
@@ -238,8 +238,17 @@ function renderShelf() {
     const pb = document.createElement("button"); pb.className = "btn-main resume-play"; pb.textContent = "▶";
     pb.onclick = e => { e.stopPropagation(); playWork(lw, i); };
     c.appendChild(pb);
-    c.onclick = () => location.hash = "w=" + encodeURIComponent(lw.folder);
+    c.onclick = () => openSheet(lw);
     list.appendChild(c);
+  }
+  // 2026-12-13 新作のカルーセル（ナソ「新作のトップ6〜8作品を上部に」）：番号の大きい順に8作。しまった作品は出さない
+  const fresh = works.filter(w => !w.room && !store.get("hidden", []).includes(w.folder) && w.tracks.length)
+    .sort((a, b) => (parseInt(b.folder, 10) || 0) - (parseInt(a.folder, 10) || 0)).slice(0, 8);
+  if (fresh.length) {
+    const ch = document.createElement("h2"); ch.textContent = "新作"; list.appendChild(ch);
+    const car = shelfGrid(fresh, pos); car.className = "carousel";
+    car.querySelectorAll(".cover-wrap").forEach((cw, k) => { if (k < 3) cw.insertAdjacentHTML("beforeend", `<div class="new-tag">NEW</div>`); });
+    list.appendChild(car);
   }
   // しまった作品（2026-11-30〜）：棚から隠して、いちばん下の「しまった作品」にまとめる。消えはしない
   const hidden = store.get("hidden", []);
@@ -258,6 +267,7 @@ function renderShelf() {
     hint.appendChild(rb);
   }
   list.appendChild(hint);
+  list.appendChild(downloadedList());
   if (stowed.length) {
     const d = document.createElement("details"); d.className = "stowed";
     d.innerHTML = `<summary>しまった作品（${stowed.length}）</summary>`;
@@ -351,7 +361,7 @@ function shelfGrid(items, pos) {
     card.insertAdjacentHTML("beforeend", `<div class="bar-bg"><div class="bar-fg" style="width:${(pr * 100).toFixed(0)}%"></div></div><div class="card-title"></div><small></small>`);
     card.querySelector(".card-title").textContent = numTitle(w);
     card.querySelector("small").textContent = w.room && !w.tracks.length ? "まだ空っぽ" : `全${w.tracks.length}章・${hm(totalSec(w))}` + (pr >= 0.99 ? "・聴いた" : "") + (sv.all ? "・✓保存" : sv.n ? `・${sv.n}章保存` : "");
-    card.onclick = () => { if (Date.now() - justSorted > 500) location.hash = "w=" + encodeURIComponent(w.folder); };
+    card.onclick = () => { if (Date.now() - justSorted > 500) openSheet(w); };   // 2026-12-13 作品の中へ行かずに、ボトムシートで章を選ぶ
     card.dataset.key = keyOf(w);
     grid.appendChild(card);
   });
@@ -481,6 +491,148 @@ function renderWork(w) {
     list.appendChild(el);
   }
 }
+// ---- ボトムシート（2026-12-13 ナソ「選んだ作品をタップするとボトムシートでトラックを選べるように」）----
+// 開くと履歴を1つ積むので、スマホの「戻る」で閉じる。下に引っぱっても、外をタップしても閉じる
+let sheetWork = null;
+function openSheet(w) {
+  const first = !sheetWork;
+  sheetWork = w; fillSheet(w);
+  const bg = $("sheetBg"), sh = $("sheet");
+  bg.hidden = sh.hidden = false; sh.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(() => { bg.classList.add("open"); sh.classList.add("open"); }));
+  if (first) history.pushState({ sheet: 1 }, "");
+}
+function hideSheet() {
+  if (!sheetWork) return;
+  sheetWork = null;
+  const bg = $("sheetBg"), sh = $("sheet");
+  bg.classList.remove("open"); sh.classList.remove("open"); sh.style.transform = "";
+  setTimeout(() => { if (!sheetWork) { bg.hidden = sh.hidden = true; } }, 260);
+}
+function closeSheet() { if (!sheetWork) return; if (history.state?.sheet) history.back(); else hideSheet(); }
+window.addEventListener("popstate", () => { if (sheetWork && !history.state?.sheet) hideSheet(); });
+$("sheetBg").onclick = closeSheet;
+function fillSheet(w) {
+  const pos = store.get("pos", {});
+  const sh = $("sheet"); sh.innerHTML = "";
+  const grab = document.createElement("div"); grab.className = "sheet-grab";
+  const head = document.createElement("div"); head.className = "sheet-head";
+  const sv = savedCount(w);
+  head.appendChild(savedMark(cover(w, "detail-cover"), sv.n, w.tracks.filter(t => t.id).length));
+  const info = document.createElement("div");
+  info.innerHTML = `<div class="work-title"></div><small></small><div class="bar-bg"><div class="bar-fg"></div></div>`;
+  info.querySelector(".work-title").textContent = numTitle(w);
+  info.querySelector("small").textContent = `全${w.tracks.length}章・${hm(totalSec(w))}` + (sv.all ? "・✓保存ずみ" : sv.n ? `・${sv.n}章保存` : "");
+  info.querySelector(".bar-fg").style.width = (progress(w, pos) * 100).toFixed(0) + "%";
+  head.appendChild(info); grab.appendChild(head);
+  const i0 = nextIndex(w, pos);
+  if (w.tracks.some(t => t.id)) {
+    const pb = document.createElement("button"); pb.className = "btn-main play-work";
+    pb.textContent = Object.keys(pos).some(id => w.tracks.some(t => t.id === id)) ? `▶ 続きから（${w.tracks[i0]?.title.split("_")[0]}）` : "▶ 最初から聴く";
+    pb.onclick = () => { closeSheet(); playWork(w, i0); };
+    grab.appendChild(pb);
+    if (!sv.all) {
+      const rest = w.tracks.filter(t => t.id && !saved.has(t.id));
+      const sb = document.createElement("button"); sb.className = "save-btn";
+      sb.textContent = saving === w.folder ? "保存しているよ…" : `⬇ スマホに保存（${sv.n ? "残り" : "全"}${rest.length}章・約${mb(rest.reduce((a, t) => a + trackBytes(t), 0))}MB）Wi-Fi のときに`;
+      sb.onclick = () => saveWork(w, sb);
+      grab.appendChild(sb);
+    }
+  }
+  sh.appendChild(grab);
+  // 下に引っぱって閉じる
+  let sy = null, dy = 0;
+  grab.addEventListener("pointerdown", e => { if (e.target.closest("button")) return; sy = e.clientY; dy = 0; sh.style.transition = "none"; grab.setPointerCapture(e.pointerId); });
+  grab.addEventListener("pointermove", e => { if (sy === null) return; dy = Math.max(0, e.clientY - sy); sh.style.transform = `translateY(${dy}px)`; });
+  const up = () => { if (sy === null) return; sy = null; sh.style.transition = ""; if (dy > 90) closeSheet(); else sh.style.transform = ""; };
+  grab.addEventListener("pointerup", up); grab.addEventListener("pointercancel", up);
+  // 章の一覧
+  const body = document.createElement("div"); body.className = "sheet-body";
+  w.tracks.forEach((t, i) => {
+    const tr = document.createElement("div"); tr.className = "track"; tr.dataset.id = t.id;
+    const p = pos[t.id], len = t.sec ? fmt(t.sec) : "";
+    tr.innerHTML = `<span></span><small></small>`;
+    tr.querySelector("span").textContent = t.title.replace("_", " ");
+    tr.querySelector("small").textContent = (!t.id ? "作り直し中" : p?.done ? "聴いた・" + len : p?.t ? "続き " + fmt(p.t) + " / " + len : len) + (t.id && saved.has(t.id) ? " ✓" : "");
+    if (!t.id) tr.style.opacity = "0.45";
+    else tr.onclick = () => { closeSheet(); playWork(w, i); };
+    body.appendChild(tr);
+  });
+  const more = document.createElement("button"); more.className = "del sheet-more"; more.textContent = "作品のページを開く（しまう・スマホから消す）";
+  more.onclick = () => { hideSheet(); history.replaceState(null, "", "#w=" + encodeURIComponent(w.folder)); render(); };
+  body.appendChild(more);
+  sh.appendChild(body);
+  mark();
+}
+
+// ---- スマホに保存した作品：左へスワイプで端末から消す（2026-12-13）----
+// 誤操作よけ：すぐには消さず、7秒「取り消す」を出してから消す。ドライブの元は消えない
+const pendingDel = new Map();   // folder → { w, timer }
+function downloadedList() {
+  const wrap = document.createElement("div");
+  const ws = works.filter(w => savedCount(w).n > 0 && !pendingDel.has(w.folder));
+  if (!ws.length) return wrap;
+  const h = document.createElement("h2"); h.textContent = `スマホに保存した作品（${ws.length}作）`; wrap.appendChild(h);
+  const box = document.createElement("div"); box.className = "dl-list";
+  ws.forEach(w => {
+    const sv = savedCount(w), all = w.tracks.filter(t => t.id).length;
+    const row = document.createElement("div"); row.className = "dl-row";
+    const inner = document.createElement("div"); inner.className = "dl-inner";
+    inner.appendChild(cover(w, "card-cover"));
+    const tx = document.createElement("div"); tx.innerHTML = `<b></b><small></small>`;
+    tx.querySelector("b").textContent = numTitle(w);
+    const sm = tx.querySelector("small"); sm.textContent = sv.all ? `全${all}章 保存ずみ` : `${sv.n}/${all}章 保存`;
+    cachedSize(w).then(({ bytes }) => sm.textContent += `・${(bytes / 1048576).toFixed(0)}MB`).catch(() => {});
+    inner.appendChild(tx); row.appendChild(inner); box.appendChild(row);
+    swipeToDelete(row, inner, () => askDelete(w), () => openSheet(w));
+  });
+  wrap.appendChild(box);
+  const hint = document.createElement("small"); hint.className = "sort-hint"; hint.textContent = "左へスワイプすると、スマホから消せるよ（7秒以内なら取り消せる。ドライブの元は消えない）。";
+  wrap.appendChild(hint);
+  return wrap;
+}
+function swipeToDelete(row, inner, onDelete, onTap) {
+  let id = null, sx = 0, sy = 0, dx = 0, mode = null;
+  const limit = () => row.offsetWidth * 0.4;
+  inner.addEventListener("pointerdown", e => { if (e.button > 0) return; id = e.pointerId; sx = e.clientX; sy = e.clientY; dx = 0; mode = null; inner.style.transition = "none"; });
+  inner.addEventListener("pointermove", e => {
+    if (e.pointerId !== id) return;
+    const x = e.clientX - sx, y = e.clientY - sy;
+    if (!mode) {
+      if (Math.abs(x) > 10 && Math.abs(x) > Math.abs(y) * 1.3) { mode = "h"; try { inner.setPointerCapture(id); } catch {} }
+      else if (Math.abs(y) > 10) { mode = "v"; return; } else return;
+    }
+    if (mode !== "h") return;
+    dx = Math.min(0, x); inner.style.transform = `translateX(${dx}px)`;
+    row.classList.toggle("armed", -dx > limit());
+  });
+  const end = e => {
+    if (e.pointerId !== id) return; id = null; inner.style.transition = "";
+    if (mode === "h" && -dx > limit()) { inner.style.transform = "translateX(-110%)"; try { navigator.vibrate(20); } catch {} setTimeout(onDelete, 180); }
+    else { inner.style.transform = ""; row.classList.remove("armed"); if (!mode && e.type === "pointerup") onTap(); }
+    mode = null;
+  };
+  inner.addEventListener("pointerup", end); inner.addEventListener("pointercancel", end);
+}
+function askDelete(w) {
+  [...pendingDel.keys()].forEach(commitDelete);   // 前の取り消し待ちは、ここで消してしまう
+  pendingDel.set(w.folder, { w, timer: setTimeout(() => commitDelete(w.folder), 7000) });
+  render();
+  const t = $("toast"); t.querySelector("span").textContent = `「${w.title}」をスマホから消すよ`; t.hidden = false;
+  t.querySelector("button").onclick = () => { const p = pendingDel.get(w.folder); if (p) { clearTimeout(p.timer); pendingDel.delete(w.folder); } t.hidden = true; render(); };
+}
+async function commitDelete(folder) {
+  const p = pendingDel.get(folder); if (!p) return;
+  clearTimeout(p.timer); pendingDel.delete(folder);
+  if (!pendingDel.size) $("toast").hidden = true;
+  const w = p.w;
+  if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { userPaused = true; audio.pause(); audio.removeAttribute("src"); }
+  if (ready && w.tracks.some(t => t.id === ready.id)) { URL.revokeObjectURL(ready.url); ready = null; }
+  for (const t of w.tracks) if (t.id && saved.has(t.id)) { try { await idb("readwrite", s => s.delete(t.id)); } catch {} saved.delete(t.id); }
+  render(); if (sheetWork === w) fillSheet(w);
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") [...pendingDel.keys()].forEach(commitDelete); });
+
 function mark() { document.querySelectorAll(".track").forEach(e => e.classList.toggle("now", queue[cur]?.id === e.dataset.id)); }
 
 // ---- 再生 ----
