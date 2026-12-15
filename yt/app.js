@@ -39,7 +39,12 @@ window.gsiReady = () => {
   else if (!store.get("signedIn", false) || !works.length) $("login").hidden = false;
   else { $("msg").innerHTML = '新しい章を見るときは <button id="refresh">ドライブを見る</button>'; $("refresh").onclick = () => { window.loaded = false; tokenClient.requestAccessToken({ prompt: "" }); }; }
 };
-$("signin").onclick = () => { store.set("signedIn", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
+// ログインの部品が app.js より先に読み終わっていたとき（書斎で読んだ控えがあると起きる）は、ここで呼ぶ
+let gsiDone = false;
+{ const f = window.gsiReady; window.gsiReady = () => { if (gsiDone || !window.google?.accounts?.oauth2) return; gsiDone = true; f(); }; }
+if (window.google?.accounts?.oauth2) window.gsiReady();
+else { const w = setInterval(() => { if (window.google?.accounts?.oauth2) { clearInterval(w); window.gsiReady(); } }, 300); setTimeout(() => { clearInterval(w); if (!gsiDone) { $("login").hidden = false; } }, 8000); }
+$("signin").onclick = () => { if (!tokenClient) { if (window.google?.accounts?.oauth2) window.gsiReady(); else { alert("ログインの部品がまだ読めていないよ。少し待ってもう一度押してね"); return; } } store.set("signedIn", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
 
 async function ensureToken() {
   if (token && Date.now() < store.get("tokenExp", 0)) return;
