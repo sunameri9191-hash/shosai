@@ -44,21 +44,38 @@ window.gsiReady = () => {
   else $("msg").innerHTML = '新しい作品を見るときは <button id="refresh">ドライブを見る</button>';
   const rb = $("refresh"); if (rb) rb.onclick = () => { window.loaded = false; tokenClient.requestAccessToken({ prompt: "" }); };
 };
-$("signin").onclick = () => { store.set("signedIn", true); store.set("scope2", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
+// 2026-12-16 ログインの部品（GSI）が app.js より先に読み終わると gsiReady が呼ばれず、tokenClient が空のまま
+// →「スマホに保存」で "Cannot read properties of null (reading 'callback')" で止まっていた。yt と同じく、あとからでも必ず準備する
+let gsiDone = false;
+{ const f = window.gsiReady; window.gsiReady = () => { if (gsiDone || !window.google?.accounts?.oauth2) return; gsiDone = true; f(); }; }
+if (window.google?.accounts?.oauth2) window.gsiReady();
+else { const iv = setInterval(() => { if (window.google?.accounts?.oauth2) { clearInterval(iv); window.gsiReady(); } }, 300); setTimeout(() => clearInterval(iv), 20000); }
+// ログインの部品が使えるようになるまで少し待つ（通信がゆっくりのとき用）
+async function gsiWait(ms = 10000) {
+  const end = Date.now() + ms;
+  while (!tokenClient && Date.now() < end) { window.gsiReady(); if (tokenClient) break; await new Promise(r => setTimeout(r, 300)); }
+  if (!tokenClient) throw new Error("ログインの部品が読めなかったよ（電波が弱いかも）。少し待ってもう一度押してね");
+}
+$("signin").onclick = async () => { try { await gsiWait(); } catch (e) { alert(e.message); return; } store.set("signedIn", true); store.set("scope2", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
 
 async function ensureToken() {
   if (token && Date.now() < store.get("tokenExp", 0)) return;
   // 2026-12-05 画面が消えているとログインの窓が出せず、待ちっぱなしで止まっていた → すぐあきらめて記録に残す
   if (document.visibilityState === "hidden") { log("通行証切れ", "画面オフでドライブに行けない"); throw new Error("通行証切れ"); }
-  await new Promise(ok => { const cb = tokenClient.callback; tokenClient.callback = r => { cb(r); tokenClient.callback = cb; ok(); }; tokenClient.requestAccessToken({ prompt: "" }); });
+  await gsiWait();
+  await new Promise((ok, ng) => {
+    const cb = tokenClient.callback;
+    tokenClient.callback = r => { cb(r); tokenClient.callback = cb; r.access_token ? ok() : ng(new Error("ログインできなかった（" + (r.error || "?") + "）")); };
+    tokenClient.requestAccessToken({ prompt: "" });
+  });
 }
 
 async function drive(path, params = {}, as = "json") {
   await ensureToken();
   const u = new URL("https://www.googleapis.com/drive/v3/" + path);
   Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
-  const r = await fetch(u, { headers: { Authorization: "Bearer " + token } });
-  if (r.status === 401) { store.set("tokenExp", 0); token = null; }
+  let r = await fetch(u, { headers: { Authorization: "Bearer " + token } });
+  if (r.status === 401) { store.set("tokenExp", 0); token = null; await ensureToken(); r = await fetch(u, { headers: { Authorization: "Bearer " + token } }); }
   if (!r.ok) throw new Error("ドライブ " + r.status);
   return as === "json" ? r.json() : r.blob();
 }
@@ -161,7 +178,7 @@ function cover(w, cls) {
 function playWork(w, i) {
   const t = w.tracks[i];
   // 2026-12-13 節約モード：保存していない章を鳴らすときは、通信を使うことを先に聞く
-  if (saver() && t?.id && !saved.has(t.id) && !confirm(`この章はまだスマホに保存してないよ。いまの回線で落として聞く？（約${mb(trackBytes(t))}MB）\nWi-Fi のときに作品の「⬇ スマホに保存」を押しておくと、通信なしで聞けるよ。`)) return;
+  if (saver() && t?.id && !saved.has(t.id) && !confirm(`この章はまだスマホに保存してないよ。いまの回線で落として聞く？（約${mb(trackBytes(t))}MB）\n作品の「⬇ スマホに保存」で先にまとめて落としておくと、途切れずに聞けるよ（モバイルデータでもOK）。`)) return;
   queue = w.tracks.map(x => ({ ...x, album: w.title, jacketId: w.jacketId, folder: w.folder }));
   playAt(i).then(() => { if (!saver()) fetchRest(i); });
 }
@@ -181,6 +198,9 @@ let saving = null;   // いま保存している作品のフォルダ
 async function saveWork(w, btn) {
   if (saving) return;
   saving = w.folder;
+  // 2026-12-16 通行証が切れていたら、押した直後にログインの窓を出す（あとからだとスマホが窓をふさぐことがある）
+  try { if (w.tracks.some(t => t.id && !saved.has(t.id))) await ensureToken(); }
+  catch (e) { saving = null; alert("保存を始められなかった：" + e.message); return; }
   try { await navigator.storage?.persist?.(); } catch {}
   const ts = w.tracks.filter(t => t.id && !saved.has(t.id));
   let k = 0;
@@ -460,7 +480,7 @@ function renderWork(w) {
     sb.textContent = saving === w.folder ? "保存しているよ…" : sv.all ? "✓ スマホに保存ずみ（通信なしで聞けるよ）" : `⬇ スマホに保存（${sv.n ? "残り" : "全"}${rest.length}章・約${mb(rest.reduce((a, t) => a + trackBytes(t), 0))}MB）`;
     if (!sv.all) sb.onclick = () => saveWork(w, sb);
     info.appendChild(sb);
-    if (!sv.all) { const sh = document.createElement("small"); sh.className = "room-hint"; sh.textContent = "Wi-Fi のときに押してね。"; info.appendChild(sh); }
+    if (!sv.all) { const sh = document.createElement("small"); sh.className = "room-hint"; sh.textContent = "モバイルデータでもまとめて保存できるよ。"; info.appendChild(sh); }
   }
   // 作品ごとに「スマホから消す」（元はドライブに残る）
   cachedSize(w).then(({ n, bytes }) => {
@@ -534,7 +554,7 @@ function fillSheet(w) {
     if (!sv.all) {
       const rest = w.tracks.filter(t => t.id && !saved.has(t.id));
       const sb = document.createElement("button"); sb.className = "save-btn";
-      sb.textContent = saving === w.folder ? "保存しているよ…" : `⬇ スマホに保存（${sv.n ? "残り" : "全"}${rest.length}章・約${mb(rest.reduce((a, t) => a + trackBytes(t), 0))}MB）Wi-Fi のときに`;
+      sb.textContent = saving === w.folder ? "保存しているよ…" : `⬇ スマホに保存（${sv.n ? "残り" : "全"}${rest.length}章・約${mb(rest.reduce((a, t) => a + trackBytes(t), 0))}MB）`;
       sb.onclick = () => saveWork(w, sb);
       grab.appendChild(sb);
     }
