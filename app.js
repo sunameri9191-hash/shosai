@@ -28,12 +28,52 @@ async function idb(mode, fn) {
 }
 
 // ---- ログイン ----
+// 2026-12-20 ナソ「ドライブを見るを押すと、書斎じゃなく買い物リストが開く」：
+//  ホーム画面のアプリから Google の小窓（ポップアップ）を開くと、ブラウザのいちばん前のタブ（買い物リスト）に飛ばされて戻ってこられないことがある。
+//  → config.js の REDIRECT_LOGIN が true なら、小窓を使わず、このページごと Google へ行って戻ってくる（Google Cloud に戻り先の登録が要る）。
+//  → 小窓のときも、前のアカウント（login_hint）を伝えて、選ぶ画面を出さず一瞬で閉じるようにした（キャラガチャと同じ）
+const SCOPE = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file";
+const BACK = location.origin + location.pathname.replace(/index\.html$/, "");
+function gotToken(t, sec) {
+  token = t; store.set("token", t); store.set("tokenExp", Date.now() + (sec - 60) * 1000); $("login").hidden = true;
+  if (!store.get("email", null)) fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)", { headers: { Authorization: "Bearer " + t } })
+    .then(r => r.json()).then(d => { if (d.user?.emailAddress) store.set("email", d.user.emailAddress); }).catch(() => {});
+  if (!window.loaded) { window.loaded = true; load(); }
+}
+function redirectLogin(consent) {
+  const st = Math.random().toString(36).slice(2); sessionStorage.setItem("oauthState", st);
+  const q = new URLSearchParams({ client_id: window.CLIENT_ID, redirect_uri: BACK, response_type: "token", scope: SCOPE, include_granted_scopes: "true", state: st, prompt: consent ? "consent" : "" });
+  const em = store.get("email", null); if (em) q.set("login_hint", em);
+  location.href = "https://accounts.google.com/o/oauth2/v2/auth?" + q;
+}
+// Google から戻ってきたとき：アドレスの # に鍵が付いている
+(function fromGoogle() {
+  if (!location.hash.includes("access_token=") && !location.hash.includes("error=")) return;
+  const h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", BACK);
+  if (h.get("state") !== sessionStorage.getItem("oauthState")) return;
+  sessionStorage.removeItem("oauthState");
+  if (h.get("access_token")) { store.set("token", h.get("access_token")); store.set("tokenExp", Date.now() + ((+h.get("expires_in") || 3600) - 60) * 1000); store.set("scope2", true); store.set("signedIn", true); }
+})();
+function askLogin(consent) {
+  window.loaded = false;
+  if (window.REDIRECT_LOGIN) return redirectLogin(consent);
+  if (!tokenClient) { if (window.google?.accounts?.oauth2) window.gsiReady(); else { alert("ログインの部品がまだ読めていないよ。少し待ってもう一度押してね"); return; } }
+  tokenClient.requestAccessToken({ prompt: consent ? "consent" : "" });
+}
+let started = false;
 window.gsiReady = () => {
+  const em = store.get("email", null);
   tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: window.CLIENT_ID,
-    scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
-    callback: r => { if (r.access_token) { token = r.access_token; store.set("token", token); store.set("tokenExp", Date.now() + (r.expires_in - 60) * 1000); $("login").hidden = true; if (!window.loaded) { window.loaded = true; load(); } } },
+    client_id: window.CLIENT_ID, scope: SCOPE,
+    ...(em ? { login_hint: em, hint: em } : {}),
+    callback: r => { if (r.access_token) gotToken(r.access_token, r.expires_in); },
+    error_callback: () => { $("msg").innerHTML = 'ログインの窓が閉じちゃった。もう一度 <button id="refresh">ドライブを見る</button>'; $("refresh").onclick = () => askLogin(false); },
   });
+  startUp();
+};
+function startUp() {
+  if (started) return; started = true;
   // 開き直したとき：通行証がまだ有効（1時間）なら、そのまま使う。切れていたら、
   // とってある一覧と音声で聴けるようにしておき、ドライブが要るとき（新しい章・更新）だけログインする
   const saved = store.get("token", null);
@@ -42,8 +82,8 @@ window.gsiReady = () => {
   if (saved && Date.now() < store.get("tokenExp", 0) && store.get("scope2", false)) { token = saved; window.loaded = true; load(); }
   else if (!store.get("signedIn", false) || !works.length) $("login").hidden = false;
   else $("msg").innerHTML = '新しい作品を見るときは <button id="refresh">ドライブを見る</button>';
-  const rb = $("refresh"); if (rb) rb.onclick = () => { window.loaded = false; tokenClient.requestAccessToken({ prompt: "" }); };
-};
+  const rb = $("refresh"); if (rb) rb.onclick = () => askLogin(false);
+}
 // 2026-12-16 ログインの部品（GSI）が app.js より先に読み終わると gsiReady が呼ばれず、tokenClient が空のまま
 // →「スマホに保存」で "Cannot read properties of null (reading 'callback')" で止まっていた。yt と同じく、あとからでも必ず準備する
 let gsiDone = false;
@@ -56,12 +96,17 @@ async function gsiWait(ms = 10000) {
   while (!tokenClient && Date.now() < end) { window.gsiReady(); if (tokenClient) break; await new Promise(r => setTimeout(r, 300)); }
   if (!tokenClient) throw new Error("ログインの部品が読めなかったよ（電波が弱いかも）。少し待ってもう一度押してね");
 }
-$("signin").onclick = async () => { try { await gsiWait(); } catch (e) { alert(e.message); return; } store.set("signedIn", true); store.set("scope2", true); window.loaded = false; tokenClient.requestAccessToken({ prompt: "consent" }); };
+$("signin").onclick = async () => {
+  if (!window.REDIRECT_LOGIN) { try { await gsiWait(); } catch (e) { alert(e.message); return; } }
+  store.set("signedIn", true); store.set("scope2", true); askLogin(true);
+};
 
 async function ensureToken() {
   if (token && Date.now() < store.get("tokenExp", 0)) return;
   // 2026-12-05 画面が消えているとログインの窓が出せず、待ちっぱなしで止まっていた → すぐあきらめて記録に残す
   if (document.visibilityState === "hidden") { log("通行証切れ", "画面オフでドライブに行けない"); throw new Error("通行証切れ"); }
+  // ページごと Google へ行く方式では、勝手に飛ぶと再生が止まるので、ボタンを出して待つ
+  if (window.REDIRECT_LOGIN) { $("msg").innerHTML = 'ドライブの通行証が切れたよ。<button id="refresh">ドライブを見る</button>'; $("refresh").onclick = () => askLogin(false); throw new Error("通行証切れ"); }
   await gsiWait();
   await new Promise((ok, ng) => {
     const cb = tokenClient.callback;
@@ -488,10 +533,10 @@ function renderWork(w) {
     const b = document.createElement("button");
     b.className = "del"; b.textContent = `スマホから消す（${n}章・${(bytes / 1048576).toFixed(0)}MB）`;
     b.onclick = async () => {
-      if (!confirm(`「${w.title}」をスマホから消して、棚からしまう？\nドライブの元のファイルは消えないよ。「しまった作品」からいつでも戻せる。`)) return;
+      if (!confirm(`「${w.title}」をスマホから消す？\n棚には残るよ。ドライブの元のファイルも消えない。`)) return;
       if (queue[cur] && w.tracks.some(t => t.id === queue[cur].id)) { audio.pause(); audio.removeAttribute("src"); }
       for (const t of w.tracks) if (t.id) { await idb("readwrite", s => s.delete(t.id)); saved.delete(t.id); }
-      setHidden(w.folder, true); location.hash = "";
+      render();   // 2026-12-20 前は棚からもしまっていた（「作品が消えた」と見えるので、やめた）
     };
     info.appendChild(b);
   }).catch(() => {});
@@ -803,4 +848,6 @@ audio.onended = () => {
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 works = store.get("lib", []); savedReady.then(render);
+if (window.google?.accounts?.oauth2 && !tokenClient) window.gsiReady();
+else if (window.REDIRECT_LOGIN) setTimeout(startUp, 0);
 if (navigator.onLine === false) $("msg").textContent = "オフラインだよ。スマホに保存した作品（✓）は聞けるよ";
