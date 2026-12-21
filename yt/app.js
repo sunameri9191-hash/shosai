@@ -61,6 +61,21 @@ async function drive(path, params = {}, as = "json") {
   return as === "json" ? r.json() : r.blob();
 }
 const esc = s => s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+// 2026-12-21 ドライブに同じ名前のフォルダが2つできた（PCの「作品番号の整理前の控え」に、音声作品フォルダの写しが入った）。
+// 前は名前で最初に見つかったほうを使っていたので、控えのほうを掴むと、作品フォルダが無くて全章「作り直し中」・ジャケットも出なかった。
+// → 同じ名前の候補を全部見て、作品フォルダ（数字で始まる名前）がいちばん多いほうを使う。同じならいちばん古いもの
+async function findRoot() {
+  const r = await drive("files", { q: `name='${esc(window.ROOT_FOLDER)}' and mimeType='application/vnd.google-apps.folder' and trashed=false`, fields: "files(id,createdTime)", pageSize: 20 });
+  const cands = (r.files || []).sort((a, b) => (a.createdTime < b.createdTime ? -1 : 1));
+  if (cands.length < 2) return cands[0]?.id;
+  let best = cands[0].id, bestN = -1;
+  for (const c of cands) {
+    const k = await drive("files", { q: `'${c.id}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`, fields: "files(name)", pageSize: 1000 });
+    const n = (k.files || []).filter(f => /^\d/.test(f.name)).length;
+    if (n > bestN) { best = c.id; bestN = n; }
+  }
+  return best;
+}
 async function child(parent, name) {
   const q = `name='${esc(name)}' and trashed=false` + (parent ? ` and '${parent}' in parents` : "");
   return (await drive("files", { q, fields: "files(id,name)", pageSize: 5 })).files[0]?.id;
@@ -81,7 +96,7 @@ const chapNo = name => { const m = name.match(/第(.+?)章/); return m ? kan(m[1
 async function load() {
   $("msg").textContent = "ドライブの YouTube版を見てるよ…";
   try {
-    const root = await child(null, window.ROOT_FOLDER);
+    const root = await findRoot();
     if (!root) throw new Error("フォルダが見つからない");
     const yt = await child(root, YT_DIR);
     if (!yt) throw new Error("YouTube版のフォルダが見つからない");
