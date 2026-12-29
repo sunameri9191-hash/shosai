@@ -178,7 +178,8 @@ async function load() {
         const byStem = Object.fromEntries(o.files.map(f => [f.name.replace(/\.ogg$/, ""), f.id]));
         w.tracks.forEach(t => t.lid = byStem[t.file.split("/").pop().replace(/\.mp3$/, "")]);
       }
-      const small = ids[w.folder + "/jsmall"] ||= await child(wid, "ジャケット_小.jpg");
+      // 2026-12-30 ジャケットの小は毎回さがし直す（絵を差しかえても、前のファイルを覚えたままにならないように）
+      const small = ids[w.folder + "/jsmall"] = await child(wid, "ジャケット_小.jpg");
       if (w.jacket) w.jacketId = small || (ids[w.jacket] ||= await child(wid, w.jacket.split("/").pop()));
     }));
     store.set("ids", ids); store.set("hidden", hidden);
